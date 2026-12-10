@@ -30,7 +30,7 @@ the line count/size caps) refuses new sweeps and blocks an all-clear.
 Ownership: an app-owned registry (journals.json in the user's profile, or
 the file named by DUPE_SWEEP_REGISTRY) binds each holding folder to its
 scan root and a random secret that the journal header must match. Sweep,
-undo and open all require that agreement before touching anything. This
+and undo both require that agreement before moving anything. This
 defends the app against acting on a folder that merely LOOKS like one of
 its holding folders; it cannot defend against someone who can write both
 the holding folder and the user's profile (see README Limits).
@@ -292,11 +292,20 @@ def _registry_path() -> str:
     return os.path.join(base, "duplicate-sweep", "journals.json")
 
 
+MAX_REGISTRY_BYTES = 8 * 1024 * 1024
+
+
 def _registry_load() -> dict:
     try:
-        with open(_registry_path(), "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict) and isinstance(data.get("holdings"), dict):
+        with open(_registry_path(), "rb") as f:
+            raw = f.read(MAX_REGISTRY_BYTES + 1)
+        if len(raw) > MAX_REGISTRY_BYTES:
+            raise UnsafePathError("The recovery registry is too large.")
+        data = json.loads(raw)
+        if (isinstance(data, dict) and data.get("version") == 1 and
+                isinstance(data.get("holdings"), dict) and
+                all(isinstance(v, dict) and isinstance(v.get("root"), str) and
+                    isinstance(v.get("secret"), str) for v in data["holdings"].values())):
             return data["holdings"]
     except FileNotFoundError:
         return {}
@@ -306,18 +315,29 @@ def _registry_load() -> dict:
 
 
 def _registry_save(holdings: dict) -> None:
-    path = _registry_path()
+    path = os.path.abspath(_registry_path())
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    raw = json.dumps({"version": 1, "holdings": holdings}).encode("utf-8")
+    if len(raw) > MAX_REGISTRY_BYTES:
+        raise UnsafePathError("The recovery registry is full. No files were moved.")
     tmp = path + "." + uuid.uuid4().hex + ".tmp"
-    with open(tmp, "x", encoding="utf-8") as f:
-        json.dump({"version": 1, "holdings": holdings}, f)
-        f.flush()
-        os.fsync(f.fileno())
+    try:
+        with open(tmp, "xb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        _replace_metadata(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+
+
+def _replace_metadata(tmp, path):
     if os.name == "nt":
         move = _kernel32.MoveFileExW
         move.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
         move.restype = wintypes.BOOL
-        if not move(tmp, path, 0x1 | 0x8):  # replace only our registry; write through
+        if not move(tmp, path, 0x1 | 0x8):  # replace app metadata; write through
             raise ctypes.WinError(ctypes.get_last_error())
     else:
         os.replace(tmp, path)
@@ -663,15 +683,24 @@ def _safe_record_name(name) -> str | None:
 
 
 def _unique_dest(dest: str) -> str:
-    if not os.path.exists(dest) and not _is_link(dest):
+    if not os.path.lexists(dest) and not _is_link(dest):
         return dest
-    base, ext = os.path.splitext(dest)
-    n = 2
-    while True:
-        cand = "%s (%d)%s" % (base, n, ext)
-        if not os.path.exists(cand) and not _is_link(cand):
+    parent, leaf = os.path.split(dest)
+    base, ext = os.path.splitext(leaf)
+    units = (lambda x: len(x.encode("utf-16-le")) // 2) if os.name == "nt" else (lambda x: len(os.fsencode(x)))
+    limit = 255 if os.name == "nt" else os.pathconf(parent, "PC_NAME_MAX")
+    for n in range(2, 10002):
+        suffix = " (%d)" % n
+        tail = ext
+        while units(tail + suffix) >= limit:
+            tail = tail[:-1]
+        stem = base
+        while units(stem + suffix + tail) > limit:
+            stem = stem[:-1]
+        cand = os.path.join(parent, stem + suffix + tail)
+        if not os.path.lexists(cand) and not _is_link(cand):
             return cand
-        n += 1
+    raise UnsafePathError("Could not find an unused restore name.")
 
 
 # --------------------------------------------------------------------------
@@ -837,8 +866,13 @@ def _read_manifest(manifest: str):
             if len(raw) > MAX_MANIFEST_LINE or not raw.endswith(b"\n"):
                 out["damaged"] = True
                 break
-            line = raw.decode("utf-8", "replace").strip()
+            try:
+                line = raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                out["damaged"] = True
+                continue
             if not line:
+                out["damaged"] = True
                 continue
             try:
                 rec = json.loads(line)
@@ -891,8 +925,8 @@ def _read_manifest(manifest: str):
                 if (not isinstance(rid, str) or not re.fullmatch(r"[0-9a-f]{32}", rid)
                         or payload != PAYLOAD_DIR + "/" + rid
                         or original is None
-                        or not isinstance(fh, str) or len(fh) != 64
-                        or not isinstance(size, int) or size < 0
+                        or not isinstance(fh, str) or not re.fullmatch(r"[0-9a-f]{64}", fh)
+                        or type(size) is not int or size < 0
                         or algo != HASH_ALGO):
                     out["foreign"] += 1
                     continue
@@ -916,16 +950,14 @@ def _holding_location(holding):
     return holding, check_root(os.path.dirname(holding))
 
 
-def _journal_state(holding: str, allow_damaged: bool = False):
+def _journal_state(holding: str):
     """Full journal + ownership agreement for a holding folder.
 
     Raises UnsafePathError unless: the folder is really named HOLDING_NAME
     in its on-disk spelling, sits somewhere allowed, its journal has a
     valid header, and the registry, the journal header and the actual
     parent folder all agree on the scan root and the secret. A damaged
-    journal body (torn line, junk, over the caps) refuses the call unless
-    allow_damaged - undo may proceed and simply never reports an
-    all-clear, while sweep never appends to a damaged journal.
+    journal body (torn line, junk, over the caps) refuses mutations.
     Returns (manifest_path, journal_dict, root).
     """
     holding, root = _holding_location(holding)
@@ -955,29 +987,104 @@ def _journal_state(holding: str, allow_damaged: bool = False):
         raise UnsafePathError(
             "The recovery record does not match this PC's registry. "
             "Duplicate Sweep will not touch it.")
-    if (j["damaged"] or j["foreign"]) and not allow_damaged:
+    if j["damaged"] or j["foreign"]:
         raise UnsafePathError(
-            "The recovery record is damaged. Duplicate Sweep will not add "
-            "to it. Put everything back first, then sweep again.")
+            "The recovery record has damaged or invalid entries. No files were moved. "
+            "Keep the holding folder for recovery.")
     return manifest, j, root
 
 
-def discover_holding(root: str):
-    """The holding folder for root if it is fully valid and registered,
-    else None. Never raises; used to offer recovery after a restart."""
+def local_holding_path(root: str):
+    """A plain exact-name folder beneath this selected local root, if present.
+
+    This check permits showing the path, not treating its contents as ours.
+    """
     try:
+        root = check_root(root)
         holding = holding_path_for(root)
-        if not os.path.isdir(holding):
-            return None
-        _, journal, _ = _journal_state(holding, allow_damaged=True)
-        if not (journal["damaged"] or journal["foreign"] or
-                len(journal["records"]) > len(journal["resolutions"])):
-            payloads = os.path.join(holding, PAYLOAD_DIR)
-            if not _is_link(payloads) and (not os.path.isdir(payloads) or not os.listdir(payloads)):
-                return None
-        return holding
+        if (os.path.isdir(holding) and not _is_link(holding) and
+                not _has_link_ancestor(holding) and _real_basename(holding) == HOLDING_NAME):
+            return holding
     except (UnsafePathError, OSError):
-        return None
+        pass
+    return None
+
+
+def discover_holding(root: str):
+    """Return (path, manual_only) for nonempty or unresolved holding."""
+    holding = local_holding_path(root)
+    if holding is None:
+        return None, False
+    try:
+        _, journal, _ = _journal_state(holding)
+        if len(journal["records"]) > len(journal["resolutions"]):
+            return holding, False
+        payloads = os.path.join(holding, PAYLOAD_DIR)
+        if _is_link(payloads) or os.path.lexists(payloads) and (
+                not os.path.isdir(payloads) or os.listdir(payloads)):
+            return holding, True
+        return None, False
+    except (UnsafePathError, OSError):
+        try:
+            if not os.listdir(holding):
+                return None, False  # empty bootstrap can be retried
+        except OSError:
+            pass
+        return holding, True
+
+
+def _checkpoint_journal(manifest, j, holding, *, retry=False):
+    """Compact known state atomically while the scan root lock is held.
+
+    An unresolved intent may be superseded only while its verified payload
+    is still in holding. A missing payload can be reconciled only against
+    the last durable intent, so that intent must survive compaction.
+    """
+    if j["damaged"] or j["foreign"]:
+        return j
+    payloads = os.path.join(holding, PAYLOAD_DIR)
+    if _has_link_ancestor(payloads) or _is_link(payloads):
+        raise UnsafePathError("The holding payload path is unsafe.")
+    remaining = dict(j["records"])
+    intents = dict(j["intents"])
+    for rid, rec in j["records"].items():
+        payload = os.path.join(payloads, rid)
+        present = os.path.lexists(payload)
+        if rid in j["resolutions"] and not present:
+            remaining.pop(rid)
+            intents.pop(rid, None)
+        elif retry and rid in intents and rid not in j["resolutions"] and present:
+            try:
+                if (not _is_link(payload) and os.path.isfile(payload) and
+                        os.path.getsize(payload) == rec["size"] and
+                        _content_id(payload, rec["size"]) == rec["hash"]):
+                    intents.pop(rid)
+            except OSError:
+                pass
+    if remaining == j["records"] and intents == j["intents"]:
+        return j
+    tmp = manifest + "." + uuid.uuid4().hex + ".tmp"
+    try:
+        with open(tmp, "xb") as f:
+            def write(rec):
+                line = (json.dumps(rec) + "\n").encode("utf-8")
+                if len(line) > MAX_MANIFEST_LINE:
+                    raise UnsafePathError("Recovery checkpoint would be too large.")
+                f.write(line)
+            write({"manifest": MANIFEST_HEADER, "root": j["root"], "secret": j["secret"]})
+            for rid, rec in remaining.items():
+                write(dict(rec, id=rid, algo=HASH_ALGO))
+                if rid in intents:
+                    write({"restore_intent": rid, "restored_to": intents[rid]})
+                if rid in j["resolutions"]:
+                    write(dict(j["resolutions"][rid], resolved=rid))
+            f.flush()
+            os.fsync(f.fileno())
+        _replace_metadata(tmp, manifest)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+    return _read_manifest(manifest)
 
 
 class _Journal:
@@ -995,12 +1102,16 @@ class _Journal:
         self._lines = 0
         self._reserved = 0
         self._broken = False
-        if os.path.getsize(manifest_path) == 0:
-            self._write({"manifest": MANIFEST_HEADER,
-                         "root": os.path.abspath(root),
-                         "secret": secret})
-            _sync_directory(os.path.dirname(manifest_path))
-            _sync_directory(root)
+        try:
+            if os.fstat(self._fh.fileno()).st_size == 0:
+                self._write({"manifest": MANIFEST_HEADER,
+                             "root": os.path.abspath(root),
+                             "secret": secret})
+                _sync_directory(os.path.dirname(manifest_path))
+                _sync_directory(root)
+        except BaseException:
+            self._fh.close()
+            raise
 
     def _write(self, obj):
         line = json.dumps(obj) + "\n"
@@ -1103,12 +1214,14 @@ def sweep(groups, root: str, rule: str = "shortest", progress=None) -> dict:
             if os.path.exists(manifest):
                 # Existing journal: full agreement required before appending.
                 _, j, _ = _journal_state(holding)
+                if j["resolutions"]:
+                    j = _checkpoint_journal(manifest, j, holding)
                 lines = j["lines"]
                 reserved = len(j["records"]) - len(j["resolutions"])
                 if j["damaged"] or j["lines"] >= MAX_MANIFEST_LINES:
                     raise UnsafePathError(
                         "The recovery record is damaged or full. Put "
-                        "everything back first, then sweep again.")
+                        "recorded files back first; keep the holding folder for recovery.")
                 entry = _registry_entry(holding)
                 secret = entry["secret"]
             else:
@@ -1117,10 +1230,6 @@ def sweep(groups, root: str, rule: str = "shortest", progress=None) -> dict:
                         "A folder named '%s' already exists and was not made "
                         "by Duplicate Sweep. Rename it, then sweep again."
                         % HOLDING_NAME)
-                if _registry_entry(holding) is not None:
-                    raise UnsafePathError(
-                        "The recovery record for this folder is missing. "
-                        "Duplicate Sweep will not start a new one over it.")
                 secret = uuid.uuid4().hex
         else:
             secret = uuid.uuid4().hex
@@ -1128,7 +1237,7 @@ def sweep(groups, root: str, rule: str = "shortest", progress=None) -> dict:
         payload_root = os.path.join(holding, PAYLOAD_DIR)
         if _is_link(payload_root) or _has_link_ancestor(payload_root):
             raise UnsafePathError("The holding payload path goes through a link.")
-        os.makedirs(payload_root, exist_ok=True)
+        os.makedirs(holding, exist_ok=True)
         if not lines:
             registry_dir = os.path.dirname(os.path.abspath(_registry_path()))
             os.makedirs(registry_dir, exist_ok=True)
@@ -1137,6 +1246,12 @@ def sweep(groups, root: str, rule: str = "shortest", progress=None) -> dict:
                 holdings[_norm(holding)] = {"root": _norm(root), "secret": secret}
                 _registry_save(holdings)
         journal = _Journal(manifest, root, secret)
+        try:
+            os.makedirs(payload_root, exist_ok=True)
+            _sync_directory(holding)
+        except BaseException:
+            journal.close()
+            raise
         if lines:
             journal._lines = lines
         journal._reserved = reserved
@@ -1274,18 +1389,13 @@ def undo(holding: str, progress=None) -> dict:
     restored = restored_renamed = missing = kept_foreign = failed = 0
     not_moved = 0
     failures = []
-    referenced = set()
-    foreign = 0
 
     with RootLock(root):
         # Re-read the journal INSIDE the lock: decisions come from a
         # snapshot no other process can be appending to right now.
-        manifest, j, root = _journal_state(holding, allow_damaged=True)
-        if j["damaged"]:
-            raise UnsafePathError(
-                "The recovery record is damaged. Automatic recovery stopped without moving files.")
-        foreign = j["foreign"]
-        damaged = j["damaged"]
+        manifest, j, root = _journal_state(holding)
+        if j["intents"] or j["resolutions"]:
+            j = _checkpoint_journal(manifest, j, holding, retry=True)
         journal = _Journal(manifest, root, j["secret"])
         journal._lines = j["lines"]
         pending = [(rid, rec) for rid, rec in j["records"].items()
@@ -1294,7 +1404,6 @@ def undo(holding: str, progress=None) -> dict:
         done = 0
         try:
             for rid, rec in pending:
-                referenced.add(rid)
                 src = os.path.join(payload_root, rid)
                 dest = os.path.join(root, rec["original"])
                 state = None
@@ -1381,37 +1490,23 @@ def undo(holding: str, progress=None) -> dict:
         finally:
             journal.close()
 
-    # Files inside payloads/ that no record mentions are unrecorded
-    # payloads (e.g. a file moved just as the app died): they keep the
-    # all-clear false. A payload whose record is still pending is the
-    # record's own file staying put, already counted. A payload whose
-    # record is resolved was put back by something else: keep, don't block.
-    # Files anywhere else in the holding folder are the user's; they are
-    # left alone and only reported.
-    kept_unrecorded = 0
-    kept_unrecorded_payloads = 0
-    for dirpath, dirnames, filenames in os.walk(holding):
-        if _is_link(dirpath):
-            dirnames[:] = []
-            continue
-        dirnames[:] = [d for d in dirnames
-                       if not _is_link(os.path.join(dirpath, d))]
-        in_payloads = _norm(dirpath) == _norm(payload_root)
-        for fn in filenames:
-            if fn == MANIFEST_NAME and dirpath == holding:
-                continue
-            if in_payloads:
-                if fn not in j["records"]:
-                    kept_unrecorded_payloads += 1
-                elif fn not in referenced:
-                    kept_unrecorded += 1  # resolved earlier; left in place
-                # pending + still here: already counted via kept_foreign/failed
-            else:
-                kept_unrecorded += 1
+        # Inspect holding before releasing the same root lock used for moves.
+        kept_unrecorded = kept_unrecorded_payloads = 0
+        try:
+            with os.scandir(holding) as entries:
+                kept_unrecorded = sum(e.name not in (PAYLOAD_DIR, MANIFEST_NAME) for e in entries)
+            if _is_link(payload_root) or (_has_link_ancestor(payload_root)):
+                kept_unrecorded_payloads += 1
+            elif os.path.lexists(payload_root):
+                with os.scandir(payload_root) as entries:
+                    for e in entries:
+                        if e.name not in j["records"] or e.name in j["resolutions"]:
+                            kept_unrecorded_payloads += 1
+        except OSError:
+            kept_unrecorded_payloads += 1  # not safe to report an all-clear
 
     complete = (failed == 0 and kept_foreign == 0 and missing == 0
-                and kept_unrecorded_payloads == 0 and foreign == 0
-                and not damaged)
+                and kept_unrecorded_payloads == 0)
     pending_after = total - (restored + restored_renamed + not_moved)
     return {
         "restored": restored,
@@ -1420,7 +1515,7 @@ def undo(holding: str, progress=None) -> dict:
         "not_moved": not_moved,
         "kept_unrecorded": kept_unrecorded,
         "kept_unrecorded_payloads": kept_unrecorded_payloads,
-        "kept_foreign": kept_foreign + foreign,
+        "kept_foreign": kept_foreign,
         "failed": failed,
         "failed_names": failures,
         "complete": complete,
