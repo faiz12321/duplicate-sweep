@@ -25,7 +25,7 @@ try:
 
     out = subprocess.run(cmd + ["scan", docs], capture_output=True, text=True, timeout=300)
     print(out.stdout, out.stderr)
-    assert out.returncode == 0 and "1 extra copy" in out.stdout, "scan failed"
+    assert out.returncode == 0 and "Extra copies:        1" in out.stdout, "scan failed"
 
     out = subprocess.run(cmd + ["sweep", docs], capture_output=True, text=True, timeout=300)
     print(out.stdout, out.stderr)
