@@ -43,10 +43,15 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check the version matches the app
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         shell: python
         run: |
-          import re, sys
-          want = "${{ github.event.inputs.version }}".lstrip("v")
+          import os, re, sys
+          want = os.environ["REQUESTED_VERSION"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", want):
+              sys.exit("Version must look like v1.2.3")
+          want = want[1:]
           src = open("dupesweep/server.py", encoding="utf-8").read()
           m = re.search(r'^VERSION = "([^"]+)"', src, re.M)
           if not m or m.group(1) != want:
