@@ -179,8 +179,7 @@ input[type=text]:focus{border-color:var(--emer)}
           <div class="stat"><div class="n em" id="s-space">0</div><div class="l">space to tidy</div></div>
         </div>
         <p class="note" id="r-skipped"></p>
-        <p class="note">It keeps <b>one copy of each file where it is</b> (the one you touched most
-          recently) and moves the extra copies into <b>Duplicate Sweep holding</b> inside the folder you checked.
+        <p class="note">It aims to keep <b>one copy of each file where it is</b> (the one with the shortest path) and moves the extra copies into <b>Duplicate Sweep holding</b> inside the folder you checked.
           Nothing is deleted by Duplicate Sweep &mdash; delete that folder yourself whenever you are sure.</p>
         <div class="row">
           <button class="btn btn-primary" id="b-sweep">Move the extra copies</button>
@@ -234,9 +233,14 @@ input[type=text]:focus{border-color:var(--emer)}
 const $ = id => document.getElementById(id);
 const VIEWS = ["v-pick","v-work","v-result","v-done","v-undone","v-error"];
 
-// The session key arrives in the link we opened; keep it in memory only so it
-// does not linger in browser history, and send it in a header from here on.
-const KEY = new URLSearchParams(location.search).get("key") || "";
+// The session key arrives in the link we opened. Move it to sessionStorage
+// (per-tab, gone when the tab closes) so it does not linger in browser
+// history but a refresh of this tab still works; send it in a header.
+let KEY = new URLSearchParams(location.search).get("key") || "";
+try {
+  if (KEY) sessionStorage.setItem("ds-key", KEY);
+  else KEY = sessionStorage.getItem("ds-key") || "";
+} catch (e) {}
 history.replaceState(null, "", location.pathname);
 
 function show(id){ VIEWS.forEach(v => $(v).classList.toggle("on", v === id)); }
@@ -300,7 +304,8 @@ function renderDone(s){
   $("d-moved").textContent = fmtCount(r.moved || 0);
   $("d-space").textContent = fmtBytes(r.moved_bytes || 0);
   const bits = [];
-  if (r.skipped_winner) bits.push(fmtCount(r.skipped_winner) + " group(s) left in place because the kept copy changed");
+  if (r.groups_skipped_winner) bits.push(fmtCount(r.groups_skipped_winner) + " group(s) left in place because the kept copy changed or vanished");
+  if (r.groups_skipped_changed) bits.push(fmtCount(r.groups_skipped_changed) + " group(s) left in place because a copy changed since the scan");
   if (r.failed) bits.push(fmtCount(r.failed) + " could not be moved");
   if (bits.length){
     $("d-skipped").textContent = "Heads up: " + bits.join(" \u00b7 ") + ".";
@@ -315,8 +320,10 @@ function renderUndone(s){
   const r = s.result || {};
   const complete = !!r.complete;
   if (complete){
-    $("u-title").textContent = "Everything is back";
-    $("u-msg").textContent = "Every moved copy is back where it came from.";
+    $("u-title").textContent = "Restore complete";
+    $("u-msg").textContent = r.restored_renamed
+      ? fmtCount(r.restored_renamed) + " restored with new names because the original names were taken."
+      : "No recorded copies are waiting to be restored.";
   } else {
     $("u-title").textContent = "Partly put back";
     const parts = [];
