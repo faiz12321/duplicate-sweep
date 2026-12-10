@@ -1,4 +1,5 @@
 """End-to-end tests for the Duplicate Sweep local server."""
+import http.client as http_client
 import json
 import os
 import shutil
@@ -32,15 +33,18 @@ def make_dup_tree():
     return root
 
 
-def http(url, body=None, raw_body=None):
+def http(url, body=None, raw_body=None, key=None):
+    headers = {}
+    if key is not None:
+        headers["X-Duplicate-Sweep-Key"] = key
     if raw_body is not None:
-        req = urllib.request.Request(url, data=raw_body)
+        req = urllib.request.Request(url, data=raw_body, headers=headers)
     elif body is not None:
+        headers["Content-Type"] = "application/json"
         req = urllib.request.Request(
-            url, data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"})
+            url, data=json.dumps(body).encode(), headers=headers)
     else:
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=10) as res:
             raw = res.read()
@@ -71,13 +75,15 @@ class ServerCase(unittest.TestCase):
         self.start_server()
 
     def url(self, path):
-        sep = "&" if "?" in path else "?"
-        return "http://127.0.0.1:%d%s%skey=%s" % (self.port, path, sep, self.key)
+        return "http://127.0.0.1:%d%s" % (self.port, path)
+
+    def api(self, path, **kw):
+        return http(self.url(path), key=self.key, **kw)
 
     def wait_state(self, want, timeout=30):
         deadline = time.time() + timeout
         while time.time() < deadline:
-            code, s = http(self.url("/api/status"))
+            code, s = self.api("/api/status")
             self.assertEqual(code, 200)
             if s["state"] == want:
                 return s
@@ -95,36 +101,62 @@ class TestAuth(ServerCase):
             self.assertEqual(code, 403)
 
     def test_status_requires_key(self):
-        url = "http://127.0.0.1:%d/api/status?key=nope" % self.port
-        code, _ = http(url)
+        code, _ = http(self.url("/api/status"))
+        self.assertEqual(code, 403)
+        # a query-string key no longer works for API calls
+        code, _ = http(self.url("/api/status?key=" + self.key))
         self.assertEqual(code, 403)
 
+    def test_wrong_header_key_refused(self):
+        code, _ = http(self.url("/api/status"), key="nope")
+        self.assertEqual(code, 403)
+
+    def test_non_ascii_key_refused_not_crashed(self):
+        conn = http_client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/api/status",
+                     headers={"X-Duplicate-Sweep-Key": "kéy-\xe9"})
+        res = conn.getresponse()
+        res.read()
+        conn.close()
+        self.assertEqual(res.status, 403)
+
     def test_page_with_key(self):
-        code, html = http(self.url("/"))
+        code, html = http(self.url("/?key=" + self.key))
         self.assertEqual(code, 200)
         self.assertIn("Duplicate Sweep", html)
 
     def test_status_idle(self):
-        code, s = http(self.url("/api/status"))
+        code, s = self.api("/api/status")
         self.assertEqual(code, 200)
         self.assertEqual(s["state"], "idle")
         self.assertIsInstance(s["shortcuts"], list)
 
     def test_oversized_body_refused(self):
-        code, data = http(self.url("/api/scan"),
-                          raw_body=b"x" * (server.MAX_BODY + 1))
+        code, data = self.api("/api/scan", raw_body=b"x" * (server.MAX_BODY + 1))
         self.assertEqual(code, 400)
         self.assertIn("error", data)
 
+    def test_transfer_encoding_refused(self):
+        conn = http_client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.putrequest("POST", "/api/scan")
+        conn.putheader("X-Duplicate-Sweep-Key", self.key)
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.endheaders(b"0\r\n\r\n")
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        self.assertEqual(res.status, 400)
+        self.assertIn(b"error", body)
+
     def test_unknown_route(self):
-        code, _ = http(self.url("/api/whatever"), body={})
+        code, _ = self.api("/api/whatever", body={})
         self.assertEqual(code, 404)
 
     def test_sweep_and_undo_before_scan_refused(self):
-        code, data = http(self.url("/api/sweep"), body={})
+        code, data = self.api("/api/sweep", body={})
         self.assertEqual(code, 400)
         self.assertIn("Scan a folder first", data["error"])
-        code, data = http(self.url("/api/undo"), body={})
+        code, data = self.api("/api/undo", body={})
         self.assertEqual(code, 400)
 
 
@@ -134,18 +166,18 @@ class TestFlow(ServerCase):
         self.addCleanup(shutil.rmtree, root, True)
 
         # scan without a folder is a friendly error
-        code, data = http(self.url("/api/scan"), body={"folder": ""})
+        code, data = self.api("/api/scan", body={"folder": ""})
         self.assertEqual(code, 400)
         self.assertIn("folder path", data["error"])
 
         # scan a folder that does not exist
-        code, data = http(self.url("/api/scan"),
-                          body={"folder": os.path.join(root, "nope")})
+        code, data = self.api("/api/scan",
+                              body={"folder": os.path.join(root, "nope")})
         self.assertEqual(code, 400)
         self.assertIn("does not exist", data["error"])
 
         # real scan
-        code, data = http(self.url("/api/scan"), body={"folder": root})
+        code, data = self.api("/api/scan", body={"folder": root})
         self.assertEqual(code, 200)
         s = self.wait_state("scanned")
         r = s["result"]
@@ -153,7 +185,7 @@ class TestFlow(ServerCase):
         self.assertEqual(r["duplicate_files"], 2)
 
         # sweep
-        code, data = http(self.url("/api/sweep"), body={})
+        code, data = self.api("/api/sweep", body={})
         self.assertEqual(code, 200)
         s = self.wait_state("swept")
         r = s["result"]
@@ -166,11 +198,12 @@ class TestFlow(ServerCase):
             sum(os.path.exists(p) for p in (a1, a2)), 1)
 
         # undo
-        code, data = http(self.url("/api/undo"), body={})
+        code, data = self.api("/api/undo", body={})
         self.assertEqual(code, 200)
         s = self.wait_state("undone")
         r = s["result"]
         self.assertEqual(r["restored"] + r["restored_renamed"], 2)
+        self.assertTrue(r["complete"])
         # every file back and byte-identical
         expect = {
             os.path.join(root, "docs", "report.pdf"): b"dup-content-A" * 100,
@@ -189,20 +222,62 @@ class TestFlow(ServerCase):
         for i in range(4000):
             write(os.path.join(root, "d%d" % (i % 8), "f%04d.txt" % i),
                   b"cancel-test-%d" % i)
-        code, data = http(self.url("/api/scan"), body={"folder": root})
+        code, data = self.api("/api/scan", body={"folder": root})
         self.assertEqual(code, 200)
-        code, _ = http(self.url("/api/cancel"), body={})
+        code, _ = self.api("/api/cancel", body={})
         self.assertEqual(code, 200)
         # lands on idle (cancelled) or scanned (finished first) - both safe
         deadline = time.time() + 30
         final = None
         while time.time() < deadline:
-            _, s = http(self.url("/api/status"))
+            _, s = self.api("/api/status")
             if s["state"] in ("idle", "scanned"):
                 final = s["state"]
                 break
             time.sleep(0.05)
         self.assertIn(final, ("idle", "scanned"))
+
+
+class TestRecoveryAcrossRestart(ServerCase):
+    def test_holding_rediscovered_after_restart(self):
+        root = make_dup_tree()
+        self.addCleanup(shutil.rmtree, root, True)
+
+        # First server: scan and sweep.
+        code, _ = self.api("/api/scan", body={"folder": root})
+        self.assertEqual(code, 200)
+        self.wait_state("scanned")
+        code, _ = self.api("/api/sweep", body={})
+        self.assertEqual(code, 200)
+        s = self.wait_state("swept")
+        self.assertEqual(s["result"]["moved"], 2)
+
+        # Simulate the app being closed and reopened: a brand new server
+        # with no memory of the sweep.
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.httpd, self.key = server.make_server(0)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+        # It starts clean...
+        code, s = self.api("/api/status")
+        self.assertEqual(code, 200)
+        self.assertIsNone(s["holding"])
+
+        # ...and scanning the same folder offers recovery again.
+        code, _ = self.api("/api/scan", body={"folder": root})
+        self.assertEqual(code, 200)
+        s = self.wait_state("scanned")
+        self.assertTrue(s["holding"])
+
+        # And the put-back really works from the fresh session.
+        code, _ = self.api("/api/undo", body={})
+        self.assertEqual(code, 200)
+        s = self.wait_state("undone")
+        self.assertEqual(s["result"]["restored"] + s["result"]["restored_renamed"], 2)
+        self.assertTrue(s["result"]["complete"])
 
 
 if __name__ == "__main__":
