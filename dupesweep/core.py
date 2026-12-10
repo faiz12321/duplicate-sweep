@@ -77,9 +77,9 @@ def check_root(root: str) -> str:
     if not os.path.isdir(root):
         raise UnsafePathError("That folder does not exist: " + root)
     norm = os.path.normcase(os.path.normpath(root))
-    if norm == _system_drive_root():
+    if norm == _system_drive_root() or re.match(r"^[a-z]:\\\\?$", norm):
         raise UnsafePathError(
-            "Scanning the whole system drive root is not allowed. "
+            "Scanning a whole drive is not allowed. "
             "Pick a folder inside it, like Documents or Pictures."
         )
     win = os.environ.get("SystemRoot", r"C:\Windows" if os.name == "nt" else "/nonexistent")
