@@ -249,6 +249,60 @@ class TestSweepAndUndo(TempTreeCase):
         with open(loser, "rb") as f:
             self.assertEqual(f.read(), b"new file at original path")
 
+    def test_restore_conflict_at_cap_can_retry_and_rollover(self):
+        paths, content = self.make_dupes(2)
+        with mock.patch.object(core, "MAX_MANIFEST_LINES", 4):
+            first = core.sweep(core.scan(self.dir).groups, self.dir)
+            self.assertEqual(first["moved"], 1)
+            loser = next(p for p in paths if not os.path.exists(p))
+            actual = core._move_no_replace
+            def collide(src, dst, size, digest, before_move=None):
+                def finish():
+                    before_move()
+                    write(dst, b"new file after intent")
+                return actual(src, dst, size, digest, finish)
+            with mock.patch.object(core, "_move_no_replace", side_effect=collide):
+                blocked = core.undo(first["holding"])
+                self.assertFalse(blocked["complete"])
+                self.assertEqual(blocked["failed"], 1)
+            recovered = core.undo(first["holding"])
+            self.assertTrue(recovered["complete"])
+            self.assertEqual(recovered["restored_renamed"], 1)
+            with open(loser, "rb") as f:
+                self.assertEqual(f.read(), b"new file after intent")
+            stem, ext = os.path.splitext(loser)
+            with open(stem + " (2)" + ext, "rb") as f:
+                self.assertEqual(f.read(), content)
+            again = core.sweep(core.scan(self.dir).groups, self.dir)
+            self.assertEqual(again["moved"], 1)
+            self.assertTrue(core.undo(again["holding"])["complete"])
+
+    def test_registry_bootstrap_retries_only_empty_holding(self):
+        paths, content = self.make_dupes(2)
+        groups = core.scan(self.dir).groups
+        with mock.patch.object(core, "_registry_save", side_effect=OSError("test registry write failure")):
+            with self.assertRaises(OSError):
+                core.sweep(groups, self.dir)
+        for p in paths:
+            with open(p, "rb") as f:
+                self.assertEqual(f.read(), content)
+        self.assertEqual(core.sweep(groups, self.dir)["moved"], 1)
+
+    @unittest.skipIf(os.name == "nt", "legacy Windows path limit depends on host policy")
+    def test_restore_suffix_fits_maximum_basename(self):
+        original = self.p("a.txt")
+        long_leaf = self.p("z" * 251 + ".txt")
+        write(original, b"sample")
+        write(long_leaf, b"sample")
+        sweep = core.sweep(core.scan(self.dir).groups, self.dir)
+        self.assertEqual(sweep["moved"], 1)
+        write(long_leaf, b"new file")
+        back = core.undo(sweep["holding"])
+        self.assertTrue(back["complete"])
+        self.assertEqual(back["restored_renamed"], 1)
+        with open(self.p("z" * 247 + " (2).txt"), "rb") as f:
+            self.assertEqual(f.read(), b"sample")
+
     def test_unrecorded_payload_blocks_all_clear(self):
         paths, content = self.make_dupes(2)
         r = core.scan(self.dir)
@@ -324,9 +378,11 @@ class TestSweepAndUndo(TempTreeCase):
                     "size": 8,
                     "algo": core.HASH_ALGO,
                 }) + "\n")
-        back = core.undo(holding)
-        self.assertEqual(back["kept_foreign"], 2)
-        self.assertFalse(back["complete"])
+        payloads = os.path.join(holding, core.PAYLOAD_DIR)
+        before = os.listdir(payloads)
+        with self.assertRaises(core.UnsafePathError):
+            core.undo(holding)
+        self.assertEqual(os.listdir(payloads), before)
         self.assertTrue(os.path.exists(precious))
         with open(precious, "rb") as f:
             self.assertEqual(f.read(), b"precious")
