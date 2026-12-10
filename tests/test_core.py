@@ -89,8 +89,11 @@ class TestScan(TempTreeCase):
         write(self.p("normal", "secret.dat"), b"dup")
         write(self.p("another", "copy.dat"), b"dup")
         r = core.scan(self.dir)
+        skipped_root = os.path.join(self.dir, "AppData")
         allfiles = [p for g in r.groups for p in g["files"]]
-        self.assertFalse(any("AppData" in p for p in allfiles))
+        self.assertFalse(any(p.startswith(skipped_root + os.sep)
+                             for p in allfiles))
+        self.assertEqual(r.duplicate_files, 1)
 
     def test_refuses_system_root(self):
         with self.assertRaises(core.UnsafePathError):
