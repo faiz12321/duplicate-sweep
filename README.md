@@ -6,6 +6,8 @@ Free, open source, and it works only on your own computer. Nothing is uploaded. 
 
 ## How to use it (Windows)
 
+This software is provided 'as is', without warranty, to the extent permitted by applicable law. See the included LICENSE for the disclaimer of warranty and limitation of liability. This notice does not limit any rights that cannot be waived under applicable law.
+
 1. Download `DuplicateSweep-windows.zip` from the Releases page and unzip it.
 2. Double-click `DuplicateSweep.exe`. A black console window opens and a page opens in your web browser (served only to your own computer). **Keep the console window open** while you use the page. Close it to quit.
 3. Type or paste a folder path (the buttons fill in OneDrive, Documents, Pictures or Downloads for you), then press **Scan this folder**.
