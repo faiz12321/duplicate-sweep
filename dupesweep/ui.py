@@ -1,371 +1,463 @@
-"""The one-screen web page for Duplicate Sweep.
+"""Duplicate Sweep's one-screen app (served by server.py).
 
-Served by the local server only (127.0.0.1). No external fonts, scripts or
-network calls: everything is inline so the app works fully offline.
+Radar theme. Emerald sonar over a deep sea grid: scan sweeps the room for
+echoes, sweep moves the clutter into a holding dock, undo brings it back.
 """
 
-PAGE = """<!DOCTYPE html>
+PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Duplicate Sweep</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='40' fill='none' stroke='%2334d399' stroke-width='9'/><line x1='50' y1='50' x2='82' y2='26' stroke='%2334d399' stroke-width='9' stroke-linecap='round'/></svg>">
 <style>
-  :root {
-    --bg: #070d17;
-    --panel: #0d1626;
-    --line: #1c2c47;
-    --ink: #e8f1ff;
-    --dim: #8fa3c4;
-    --accent: #2ee6a8;
-    --accent-ink: #04281c;
-    --amber: #ffb454;
-    --bad: #ff6b7a;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: var(--bg);
-    color: var(--ink);
-    font-family: "Segoe UI", system-ui, sans-serif;
-    padding: 18px;
-    min-height: 100vh;
-    display: flex; align-items: flex-start; justify-content: center;
-  }
-  .app {
-    width: 100%; max-width: 560px; margin-top: 4vh;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 18px;
-    overflow: hidden;
-  }
-  .bar {
-    display: flex; align-items: center; gap: 10px;
-    padding: 14px 18px; border-bottom: 1px solid var(--line);
-  }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
-  .name { font-weight: 700; letter-spacing: .4px; }
-  .tag { margin-left: auto; color: var(--dim); font-size: 12px; }
-  .body { padding: 26px 22px 30px; text-align: center; }
-  h1 { font-size: 24px; line-height: 1.3; margin-bottom: 10px; }
-  .plain { color: var(--dim); font-size: 15px; line-height: 1.55; margin-bottom: 22px; }
-  .folder { display: flex; gap: 10px; margin-bottom: 14px; }
-  .folder input {
-    flex: 1; text-align: left; background: var(--bg);
-    border: 1px solid var(--line); border-radius: 10px;
-    padding: 13px 14px; color: var(--ink); font-size: 14px;
-    min-width: 0;
-  }
-  .folder input:focus { outline: none; border-color: var(--accent); }
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 18px; }
-  .chip {
-    background: var(--bg); color: var(--dim);
-    border: 1px solid var(--line); border-radius: 999px;
-    padding: 7px 14px; font-size: 13px; cursor: pointer;
-  }
-  .chip:hover { color: var(--accent); border-color: var(--accent); }
-  .go {
-    display: block; width: 100%;
-    background: var(--accent); color: var(--accent-ink);
-    border: 0; border-radius: 12px;
-    padding: 16px; font-size: 17px; font-weight: 700;
-    box-shadow: 0 0 24px rgba(46,230,168,.35);
-    cursor: pointer;
-  }
-  .go:disabled { opacity: .5; cursor: default; box-shadow: none; }
-  .ghost {
-    display: block; width: 100%; margin-top: 12px;
-    background: transparent; color: var(--dim);
-    border: 1px solid var(--line); border-radius: 12px;
-    padding: 13px; font-size: 14px; font-weight: 600;
-    cursor: pointer;
-  }
-  .ghost:hover { color: var(--ink); }
-  .radar { width: 190px; margin: 6px auto 18px; display: block; }
-  .sweep-arm { transform-origin: 100px 100px; animation: spin 2.4s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .num { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--accent); font-weight: 700; }
-  .stat-row { display: flex; justify-content: center; gap: 26px; margin: 16px 0 22px; flex-wrap: wrap; }
-  .stat { text-align: center; }
-  .stat .v { font-family: ui-monospace, Consolas, monospace; font-size: 22px; color: var(--accent); font-weight: 700; }
-  .stat .k { color: var(--dim); font-size: 12px; margin-top: 3px; }
-  .ok { color: var(--accent); font-weight: 700; }
-  .fine { color: var(--dim); font-size: 12.5px; margin-top: 16px; line-height: 1.5; }
-  .err {
-    color: var(--bad); font-size: 14px; margin: 14px 0 0; line-height: 1.5;
-  }
-  .ver { text-align: center; color: #43597e; font-size: 11px; padding-bottom: 12px; }
-  .hidden { display: none; }
+:root{
+  --bg:#04070d;
+  --card:#08111a;
+  --line:#14283a;
+  --ink:#e6f4ee;
+  --dim:#8fb2a6;
+  --emer:#34d399;
+  --emer-soft:rgba(52,211,153,.14);
+  --amber:#fbbf24;
+  --red:#f87171;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,Arial,sans-serif;
+  background:radial-gradient(1200px 700px at 70% -10%, #0a1a26 0%, var(--bg) 55%) fixed;
+  color:var(--ink);
+  min-height:100vh;
+  display:flex;align-items:center;justify-content:center;
+  padding:24px;
+}
+.app{width:min(860px,100%)}
+.brand{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+.brand h1{font-size:clamp(26px,4.5vw,36px);letter-spacing:.02em;font-weight:750}
+.brand .tag{color:var(--dim);font-size:14px;margin-top:2px}
+.radar{width:52px;height:52px;flex:0 0 auto}
+.card{
+  background:linear-gradient(180deg, rgba(20,40,58,.55), rgba(8,17,26,.9));
+  border:1px solid var(--line);
+  border-radius:18px;
+  padding:clamp(18px,3.5vw,30px);
+  box-shadow:0 24px 60px rgba(0,0,0,.45);
+  backdrop-filter:blur(3px);
+}
+.view{display:none}
+.view.on{display:block;animation:fade .35s ease}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1}}
+h2{font-size:clamp(19px,3vw,24px);margin-bottom:8px}
+p.lead{color:var(--dim);font-size:15px;line-height:1.55;margin-bottom:16px}
+.field{display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+input[type=text]{
+  flex:1;min-width:220px;
+  background:#050c13;border:1px solid var(--line);border-radius:12px;
+  color:var(--ink);font-size:15px;padding:13px 16px;outline:none;
+}
+input[type=text]:focus{border-color:var(--emer)}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}
+.chip{
+  border:1px solid var(--line);background:transparent;color:var(--dim);
+  font-size:13px;padding:7px 13px;border-radius:999px;cursor:pointer;
+}
+.chip:hover,.chip.sel{border-color:var(--emer);color:var(--emer)}
+.btn{
+  font:inherit;font-weight:650;font-size:15px;border:0;border-radius:12px;
+  padding:13px 22px;cursor:pointer;
+}
+.btn-primary{background:var(--emer);color:#04231a}
+.btn-primary:hover{background:#4be3ab}
+.btn-ghost{background:transparent;border:1px solid var(--line);color:var(--dim)}
+.btn-ghost:hover{color:var(--ink);border-color:var(--dim)}
+.btn[disabled]{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:18px 0}
+.stat{
+  background:#050c13;border:1px solid var(--line);border-radius:14px;
+  padding:14px 16px;text-align:center;
+}
+.stat .n{font-size:clamp(22px,4vw,30px);font-weight:750}
+.stat .l{color:var(--dim);font-size:12.5px;margin-top:3px;letter-spacing:.03em;text-transform:uppercase}
+.stat .n.em{color:var(--emer)}
+.note{color:var(--dim);font-size:13.5px;line-height:1.55;margin-top:6px}
+.note b{color:var(--ink);font-weight:650}
+.scope{
+  border:1px dashed var(--line);border-radius:12px;color:var(--dim);
+  font-size:13px;padding:10px 14px;margin-top:16px;line-height:1.5;
+}
+.scope b{color:var(--emer)}
+.stage{color:var(--dim);font-size:14px;margin:14px 0 6px;min-height:20px}
+.track{height:10px;background:#050c13;border:1px solid var(--line);border-radius:99px;overflow:hidden;margin-bottom:14px}
+.fill{height:100%;width:0%;background:linear-gradient(90deg,#0e5c43,var(--emer));transition:width .3s}
+.sweepfx{position:relative;height:180px;border:1px solid var(--line);border-radius:14px;background:#050c13;overflow:hidden;margin-top:6px}
+.sweepfx .grid{position:absolute;inset:0;background:
+  repeating-linear-gradient(0deg,transparent 0 19px,rgba(52,211,153,.06) 19px 20px),
+  repeating-linear-gradient(90deg,transparent 0 19px,rgba(52,211,153,.06) 19px 20px);}
+.sweepfx .beam{position:absolute;inset:-50%;background:conic-gradient(from 0deg, rgba(52,211,153,.35), transparent 18%);animation:spin 1.6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.sweepfx .pct{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:750}
+.err{border:1px solid #4c1d1d;background:#1a0c0c;color:#fca5a5;border-radius:12px;padding:14px 16px;font-size:14.5px;margin-top:16px;line-height:1.5;word-break:break-word}
+.okword{color:var(--emer);font-weight:700}
+.warn{color:var(--amber)}
+.foot{color:var(--dim);font-size:12.5px;text-align:center;margin-top:14px}
+.foot a{color:var(--dim)}
+.small{font-size:13px;color:var(--dim)}
+@media (max-width:560px){
+  body{padding:12px}
+  .btn{padding:12px 16px}
+  .sweepfx{height:140px}
+}
 </style>
 </head>
 <body>
 <div class="app">
-  <div class="bar"><span class="dot"></span><span class="name">Duplicate Sweep</span><span class="tag">free - on this PC only</span></div>
-  <div class="body">
+  <div class="brand">
+    <svg class="radar" viewBox="0 0 100 100">
+      <circle cx="50" cy="50" r="44" fill="none" stroke="#14283a" stroke-width="4"/>
+      <circle cx="50" cy="50" r="30" fill="none" stroke="#14283a" stroke-width="3"/>
+      <circle cx="50" cy="50" r="15" fill="none" stroke="#14283a" stroke-width="2"/>
+      <line x1="50" y1="50" x2="86" y2="22" stroke="#34d399" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="50" cy="50" r="5" fill="#34d399"/>
+      <circle cx="66" cy="38" r="3.4" fill="#34d399"/>
+      <circle cx="33" cy="61" r="3.4" fill="#34d399"/>
+    </svg>
+    <div>
+      <h1>Duplicate Sweep</h1>
+      <div class="tag">Exact duplicates, tidied away safely. Duplicate Sweep itself never deletes.</div>
+    </div>
+  </div>
 
-    <!-- start -->
-    <div id="v-start">
-      <h1>Find extra copies of your files</h1>
-      <p class="plain">Pick a folder. It checks every file inside and finds exact copies, even when the names are different.</p>
-      <div class="folder">
-        <input id="folder" type="text" placeholder="Type or paste a folder path" spellcheck="false">
+  <div class="card">
+
+    <!-- Pick a folder -->
+    <section id="v-pick" class="view on">
+      <h2>Which folder should it check?</h2>
+      <p class="lead">Pick a folder on this PC. It finds exact duplicates inside, keeps one copy of
+        each, and tucks the extras into a <b>&ldquo;Duplicate Sweep holding&rdquo;</b> folder inside it. You can put everything back with one tap until you delete that folder yourself.</p>
+      <div class="field">
+        <input id="folder" type="text" placeholder="Type or paste a folder path&hellip;" spellcheck="false">
       </div>
       <div class="chips" id="chips"></div>
-      <button class="go" id="b-scan">Find duplicates</button>
-      <p class="fine">Nothing is changed or deleted while looking.</p>
-      <p class="err hidden" id="e-start"></p>
-    </div>
-
-    <!-- scanning -->
-    <div id="v-scan" class="hidden">
-      <svg class="radar" viewBox="0 0 200 200">
-        <circle cx="100" cy="100" r="92" fill="none" stroke="#1c2c47" stroke-width="2"/>
-        <circle cx="100" cy="100" r="62" fill="none" stroke="#1c2c47" stroke-width="2"/>
-        <circle cx="100" cy="100" r="32" fill="none" stroke="#1c2c47" stroke-width="2"/>
-        <g class="sweep-arm">
-          <path d="M100 100 L100 8 A92 92 0 0 1 165 35 Z" fill="#2ee6a8" opacity=".28"/>
-          <line x1="100" y1="100" x2="100" y2="8" stroke="#2ee6a8" stroke-width="2.5"/>
-        </g>
-        <circle cx="137" cy="62" r="4" fill="#2ee6a8"/>
-        <circle cx="66" cy="120" r="4" fill="#2ee6a8"/>
-        <circle cx="118" cy="142" r="4" fill="#ffb454"/>
-      </svg>
-      <h1>Sweeping your folder...</h1>
-      <p class="plain" id="scan-stage">Looking at <span class="num" id="scan-count">0</span> files so far. Big folders are fine, you can leave it running.</p>
-      <button class="ghost" id="b-stop">Stop the scan</button>
-    </div>
-
-    <!-- result -->
-    <div id="v-result" class="hidden">
-      <h1 id="r-head">Found <span class="num" id="r-dups">0</span> extra copies</h1>
-      <p class="plain" id="r-sub"></p>
-      <div class="stat-row">
-        <div class="stat"><div class="v" id="r-files">0</div><div class="k">files checked</div></div>
-        <div class="stat"><div class="v" id="r-groups">0</div><div class="k">groups of copies</div></div>
-        <div class="stat"><div class="v" id="r-wasted">0</div><div class="k">to free up</div></div>
+      <div class="row">
+        <button class="btn btn-primary" id="b-scan">Scan this folder</button>
       </div>
-      <button class="go" id="b-clean">Clean safely</button>
-      <button class="ghost hidden" id="b-again">Scan another folder</button>
-      <p class="fine" id="r-fine">Extra copies move to a folder called "Duplicate Sweep Holding" - nothing is deleted. Put everything back anytime with one tap.</p>
-    </div>
+      <div class="err" id="e-pick" style="display:none"></div>
+      <div class="scope">It works on <b>this PC only</b>: not inside Windows or Program Files, not on
+        network drives, not a whole drive&rsquo;s root, and not cloud-only &ldquo;online files&rdquo; you
+        have not downloaded. It skips links and shortcuts and never follows them.</div>
+    </section>
 
-    <!-- working (sweep / undo) -->
-    <div id="v-work" class="hidden">
-      <svg class="radar" viewBox="0 0 200 200">
-        <circle cx="100" cy="100" r="92" fill="none" stroke="#1c2c47" stroke-width="2"/>
-        <circle cx="100" cy="100" r="62" fill="none" stroke="#1c2c47" stroke-width="2"/>
-        <circle cx="100" cy="100" r="32" fill="none" stroke="#1c2c47" stroke-width="2"/>
-        <g class="sweep-arm">
-          <path d="M100 100 L100 8 A92 92 0 0 1 165 35 Z" fill="#2ee6a8" opacity=".28"/>
-          <line x1="100" y1="100" x2="100" y2="8" stroke="#2ee6a8" stroke-width="2.5"/>
-        </g>
-      </svg>
-      <h1 id="w-head">Moving extra copies...</h1>
-      <p class="plain" id="w-sub"></p>
-    </div>
+    <!-- Working -->
+    <section id="v-work" class="view">
+      <h2 id="w-title">Scanning&hellip;</h2>
+      <div class="stage" id="w-stage">Opening the folder&hellip;</div>
+      <div class="track"><div class="fill" id="w-fill"></div></div>
+      <div class="sweepfx"><div class="grid"></div><div class="beam"></div><div class="pct" id="w-pct"></div></div>
+      <div class="row" style="margin-top:14px">
+        <button class="btn btn-ghost" id="b-cancel">Stop</button>
+      </div>
+    </section>
 
-    <!-- done -->
-    <div id="v-done" class="hidden">
-      <h1><span class="ok">Done.</span> <span class="num" id="d-gb">0</span> tidied away</h1>
-      <p class="plain" id="d-sub"></p>
-      <button class="go" id="b-open">Open the holding folder</button>
-      <button class="ghost" id="b-undo">Put everything back</button>
-      <p class="fine">Happy with it? You can delete the holding folder yourself whenever you're ready.</p>
-    </div>
+    <!-- Results after scan -->
+    <section id="v-result" class="view">
+      <h2 id="r-title">Scan complete</h2>
+      <div id="r-none" style="display:none">
+        <p class="lead okword">No exact duplicates found. That folder is already tidy.</p>
+        <div class="row">
+          <button class="btn btn-primary" id="b-again1">Check another folder</button>
+          <button class="btn btn-ghost" id="b-undo1" style="display:none">Put everything back</button>
+        </div>
+      </div>
+      <div id="r-some" style="display:none">
+        <div class="stats">
+          <div class="stat"><div class="n" id="s-files">0</div><div class="l">files checked</div></div>
+          <div class="stat"><div class="n" id="s-groups">0</div><div class="l">duplicate groups</div></div>
+          <div class="stat"><div class="n em" id="s-copies">0</div><div class="l">copies to move</div></div>
+          <div class="stat"><div class="n em" id="s-space">0</div><div class="l">space to tidy</div></div>
+        </div>
+        <p class="note" id="r-skipped"></p>
+        <p class="note">It keeps <b>one copy of each file where it is</b> (the one you touched most
+          recently) and moves the extra copies into <b>Duplicate Sweep holding</b> inside the folder you checked.
+          Nothing is deleted by Duplicate Sweep &mdash; delete that folder yourself whenever you are sure.</p>
+        <div class="row">
+          <button class="btn btn-primary" id="b-sweep">Move the extra copies</button>
+          <button class="btn btn-ghost" id="b-back1">Back</button>
+          <button class="btn btn-ghost" id="b-undo2" style="display:none">Put everything back</button>
+        </div>
+      </div>
+    </section>
 
-    <!-- undone -->
-    <div id="v-undone" class="hidden">
-      <h1><span class="ok">Everything is back.</span></h1>
-      <p class="plain" id="u-sub"></p>
-      <button class="go" id="b-home">Back to the start</button>
-    </div>
+    <!-- Done -->
+    <section id="v-done" class="view">
+      <h2 id="d-title">All tidy</h2>
+      <div class="stats">
+        <div class="stat"><div class="n em" id="d-moved">0</div><div class="l">copies moved</div></div>
+        <div class="stat"><div class="n em" id="d-space">0</div><div class="l">tidied in holding</div></div>
+      </div>
+      <p class="note" id="d-note">Your files are in <b>Duplicate Sweep holding</b>, inside the folder you checked. Duplicate Sweep itself never deletes: open the holding folder, and when you are sure,
+        delete it yourself. Made a mistake? Put everything back with one tap.</p>
+      <p class="note warn" id="d-skipped" style="display:none"></p>
+      <div class="row">
+        <button class="btn btn-ghost" id="b-open">Show me the holding folder</button>
+        <button class="btn btn-ghost" id="b-undo3">Put everything back</button>
+        <button class="btn btn-primary" id="b-again2">Check another folder</button>
+      </div>
+    </section>
 
-    <!-- error -->
-    <div id="v-error" class="hidden">
-      <h1>Something stopped it</h1>
-      <p class="plain" id="x-msg"></p>
-      <button class="go" id="b-xhome">Back to the start</button>
-    </div>
+    <!-- Restored -->
+    <section id="v-undone" class="view">
+      <h2 id="u-title">Everything is back</h2>
+      <p class="lead" id="u-msg">Every moved copy is back where it came from.</p>
+      <div class="row">
+        <button class="btn btn-primary" id="b-again3">Check another folder</button>
+        <button class="btn btn-ghost" id="b-undo4" style="display:none">Put everything back</button>
+      </div>
+    </section>
+
+    <!-- Oops -->
+    <section id="v-error" class="view">
+      <h2>Something needs attention</h2>
+      <div class="err" id="e-msg"></div>
+      <div class="row" style="margin-top:16px">
+        <button class="btn btn-primary" id="b-retry">Back to the start</button>
+      </div>
+    </section>
 
   </div>
-  <div class="ver">v1.0.0</div>
+  <div class="foot">Runs only on this PC &middot; no account &middot; nothing leaves your computer</div>
 </div>
 
 <script>
-const KEY = new URLSearchParams(location.search).get("key") || "";
-const VIEWS = ["v-start","v-scan","v-result","v-work","v-done","v-undone","v-error"];
-let poller = null;
+const $ = id => document.getElementById(id);
+const VIEWS = ["v-pick","v-work","v-result","v-done","v-undone","v-error"];
 
-function show(id) {
-  for (const v of VIEWS) document.getElementById(v).classList.add("hidden");
-  document.getElementById(id).classList.remove("hidden");
+// The session key arrives in the link we opened; keep it in memory only so it
+// does not linger in browser history, and send it in a header from here on.
+const KEY = new URLSearchParams(location.search).get("key") || "";
+history.replaceState(null, "", location.pathname);
+
+function show(id){ VIEWS.forEach(v => $(v).classList.toggle("on", v === id)); }
+function fmtBytes(n){
+  if(n < 1024) return n + " B";
+  const u = ["KB","MB","GB","TB"]; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n >= 10 ? 0 : 1) + " " + u[i];
 }
-function fmt(n) { return n.toLocaleString("en-US"); }
-function fmtBytes(n) {
-  if (n < 1024) return n + " B";
-  const units = ["KB","MB","GB","TB"];
-  let v = n / 1024, i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return v.toFixed(1) + " " + units[i];
-}
-async function api(path, body) {
-  const res = await fetch(path + (path.includes("?") ? "&" : "?") + "key=" + encodeURIComponent(KEY), {
+function fmtCount(n){ return n.toLocaleString("en-US"); }
+
+async function api(path, body){
+  const r = await fetch(path, {
     method: "POST",
-    headers: {"Content-Type": "application/json"},
+    headers: {"Content-Type":"application/json", "X-Duplicate-Sweep-Key": KEY},
     body: JSON.stringify(body || {})
   });
-  const data = await res.json();
-  if (!res.ok || data.error) throw new Error(data.error || ("Error " + res.status));
-  return data;
+  const j = await r.json().catch(() => ({error:"No answer from Duplicate Sweep."}));
+  if (!r.ok) throw new Error(j.error || "Something went wrong.");
+  return j;
 }
-async function status() {
-  const res = await fetch("/api/status?key=" + encodeURIComponent(KEY));
-  return res.json();
+async function status(){
+  const r = await fetch("/api/status", {headers: {"X-Duplicate-Sweep-Key": KEY}});
+  return r.ok ? r.json() : null;
 }
-function fail(msg) {
-  stopPolling();
-  document.getElementById("x-msg").textContent = msg;
-  show("v-error");
-}
-function stopPolling() { if (poller) { clearInterval(poller); poller = null; } }
 
-function pollScan() {
-  stopPolling();
-  poller = setInterval(async () => {
-    try {
-      const s = await status();
-      if (s.state === "scanning") {
-        const el = document.getElementById("scan-count");
-        const st = document.getElementById("scan-stage");
-        el.textContent = fmt(s.files_seen);
-        if (s.stage === "quick") st.innerHTML = 'Checking likely copies: <span class="num">' + fmt(s.files_seen) + '</span> of ' + fmt(s.total) + '.';
-        else if (s.stage === "full") st.innerHTML = 'Reading every byte of possible copies: <span class="num">' + fmt(s.files_seen) + '</span> of ' + fmt(s.total) + '. Big folders are fine, you can leave it running.';
-      } else if (s.state === "scanned") {
-        stopPolling();
-        renderResult(s.result);
-      } else if (s.state === "error") {
-        fail(s.error || "The scan stopped.");
-      } else if (s.state === "idle") {
-        stopPolling();
-        show("v-start");
-      }
-    } catch (e) { /* keep polling through a hiccup */ }
-  }, 400);
+let chips = [];
+function renderChips(def){
+  const box = $("chips");
+  box.innerHTML = "";
+  chips.forEach(c => {
+    const b = document.createElement("button");
+    b.className = "chip" + ($("folder").value === c.path ? " sel" : "");
+    b.textContent = c.label;
+    b.onclick = () => { $("folder").value = c.path; renderChips(); };
+    box.appendChild(b);
+  });
+  if (def && !$("folder").value) $("folder").value = def;
 }
-function pollWork(kind) {
-  stopPolling();
-  poller = setInterval(async () => {
-    try {
-      const s = await status();
-      if (s.state === "sweeping" || s.state === "undoing") {
-        document.getElementById("w-sub").innerHTML =
-          (s.state === "sweeping" ? "Moved " : "Put back ") +
-          '<span class="num">' + fmt(s.done) + "</span> of " + fmt(s.total) + ".";
-      } else if (s.state === "swept") {
-        stopPolling();
-        renderDone(s.result);
-      } else if (s.state === "undone") {
-        stopPolling();
-        renderUndone(s.result);
-      } else if (s.state === "error") {
-        fail(s.error || "It stopped.");
-      }
-    } catch (e) { }
-  }, 500);
-}
-function renderResult(r) {
-  document.getElementById("r-files").textContent = fmt(r.files_scanned);
-  document.getElementById("r-groups").textContent = fmt(r.duplicate_groups);
-  document.getElementById("r-dups").textContent = fmt(r.duplicate_files);
-  document.getElementById("r-wasted").textContent = fmtBytes(r.wasted_bytes);
-  const clean = document.getElementById("b-clean");
-  if (r.duplicate_files === 0) {
-    document.getElementById("r-head").innerHTML = '<span class="ok">No extra copies here.</span>';
-    document.getElementById("r-sub").textContent = "Every file in this folder is the only one of its kind. Nothing to do.";
-    clean.classList.add("hidden");
-    document.getElementById("b-again").classList.remove("hidden");
-    document.getElementById("r-fine").textContent = "";
-  } else {
-    document.getElementById("r-head").innerHTML = 'Found <span class="num">' + fmt(r.duplicate_files) + "</span> extra copies";
-    document.getElementById("r-sub").innerHTML = fmt(r.duplicate_groups) + " groups of identical files, taking <span class='num'>" + fmtBytes(r.wasted_bytes) + "</span>.<br>One copy of every file always stays where it is.";
-    clean.classList.remove("hidden");
-    document.getElementById("b-again").classList.add("hidden");
-    document.getElementById("r-fine").textContent = 'Extra copies move to a folder called "Duplicate Sweep Holding" - nothing is deleted. Put everything back anytime with one tap.';
-  }
+
+function renderResult(s){
+  const r = s.result;
+  $("s-files").textContent = fmtCount(r.files_scanned);
+  $("s-groups").textContent = fmtCount(r.duplicate_groups);
+  $("s-copies").textContent = fmtCount(r.duplicate_files);
+  $("s-space").textContent = fmtBytes(r.wasted_bytes);
+  const skipBits = [];
+  if (r.unreadable) skipBits.push(fmtCount(r.unreadable) + " unreadable skipped");
+  if (r.offline) skipBits.push(fmtCount(r.offline) + " cloud-only skipped");
+  $("r-skipped").textContent = skipBits.length ? "Not counted: " + skipBits.join(" \u00b7 ") + "." : "";
+  $("r-none").style.display = r.duplicate_groups ? "none" : "block";
+  $("r-some").style.display = r.duplicate_groups ? "block" : "none";
+  $("b-undo1").style.display = s.holding ? "inline-block" : "none";
+  $("b-undo2").style.display = s.holding ? "inline-block" : "none";
+  $("r-title").textContent = r.duplicate_groups ? "It found duplicates to tidy" : "Scan complete";
   show("v-result");
 }
-function renderDone(r) {
-  document.getElementById("d-gb").textContent = fmtBytes(r.moved_bytes);
-  let sub = fmt(r.moved) + ' extra copies are in "Duplicate Sweep Holding" inside your folder. Nothing was deleted.';
-  if (r.skipped_changed > 0) sub += " " + fmt(r.skipped_changed) + (r.skipped_changed === 1 ? " file had" : " files had") + " changed since the scan and " + (r.skipped_changed === 1 ? "was" : "were") + " left alone.";
-  if (r.failed > 0) sub += " " + fmt(r.failed) + (r.failed === 1 ? " file" : " files") + " could not be moved and " + (r.failed === 1 ? "was" : "were") + " left alone.";
-  document.getElementById("d-sub").textContent = sub;
+
+function renderDone(s){
+  const r = s.result;
+  $("d-moved").textContent = fmtCount(r.moved || 0);
+  $("d-space").textContent = fmtBytes(r.moved_bytes || 0);
+  const bits = [];
+  if (r.skipped_winner) bits.push(fmtCount(r.skipped_winner) + " group(s) left in place because the kept copy changed");
+  if (r.failed) bits.push(fmtCount(r.failed) + " could not be moved");
+  if (bits.length){
+    $("d-skipped").textContent = "Heads up: " + bits.join(" \u00b7 ") + ".";
+    $("d-skipped").style.display = "block";
+  } else {
+    $("d-skipped").style.display = "none";
+  }
   show("v-done");
 }
-function renderUndone(r) {
-  let sub = fmt(r.restored + r.restored_renamed) + " files are back where they came from.";
-  if (r.restored_renamed > 0) sub += " " + fmt(r.restored_renamed) + " came back with a new name because something else had taken the old spot - nothing was overwritten.";
-  if (r.missing > 0) sub += " " + fmt(r.missing) + (r.missing === 1 ? " recorded file was" : " recorded files were") + " no longer in the holding folder.";
-  if (r.kept_unrecorded > 0) sub += " " + fmt(r.kept_unrecorded) + (r.kept_unrecorded === 1 ? " file you put" : " files you put") + " in the holding folder yourself " + (r.kept_unrecorded === 1 ? "was" : "were") + " left there.";
-  document.getElementById("u-sub").textContent = sub;
+
+function renderUndone(s){
+  const r = s.result || {};
+  const complete = !!r.complete;
+  if (complete){
+    $("u-title").textContent = "Everything is back";
+    $("u-msg").textContent = "Every moved copy is back where it came from.";
+  } else {
+    $("u-title").textContent = "Partly put back";
+    const parts = [];
+    parts.push(fmtCount(r.restored || 0) + " restored");
+    if (r.restored_renamed) parts.push(fmtCount(r.restored_renamed) + " restored with new names (the old spot was taken)");
+    if (r.missing) parts.push(fmtCount(r.missing) + " no longer in holding");
+    if (r.kept_foreign) parts.push(fmtCount(r.kept_foreign) + " changed file(s) kept safe in holding");
+    if (r.failed) parts.push(fmtCount(r.failed) + " failed");
+    $("u-msg").textContent = parts.join(" \u00b7 ") +
+      ". Anything still in Duplicate Sweep holding stays safe there \u2014 you can try again.";
+  }
+  $("b-undo4").style.display = s.holding ? "inline-block" : "none";
   show("v-undone");
 }
 
-document.getElementById("b-scan").addEventListener("click", async () => {
-  const folder = document.getElementById("folder").value.trim();
-  const err = document.getElementById("e-start");
-  err.classList.add("hidden");
-  if (!folder) { err.textContent = "Type or paste a folder path first."; err.classList.remove("hidden"); return; }
-  try {
-    await api("/api/scan", {folder: folder});
-    document.getElementById("scan-count").textContent = "0";
-    show("v-scan");
-    pollScan();
-  } catch (e) { err.textContent = e.message; err.classList.remove("hidden"); }
-});
-document.getElementById("b-stop").addEventListener("click", async () => {
-  try { await api("/api/cancel"); } catch (e) { }
-});
-document.getElementById("b-clean").addEventListener("click", async () => {
-  try {
-    await api("/api/sweep");
-    document.getElementById("w-head").textContent = "Moving extra copies...";
-    document.getElementById("w-sub").textContent = "Starting...";
-    show("v-work");
-    pollWork();
-  } catch (e) { fail(e.message); }
-});
-document.getElementById("b-undo").addEventListener("click", async () => {
-  try {
-    await api("/api/undo", {});
-    document.getElementById("w-head").textContent = "Putting everything back...";
-    document.getElementById("w-sub").textContent = "Starting...";
-    show("v-work");
-    pollWork();
-  } catch (e) { fail(e.message); }
-});
-document.getElementById("b-open").addEventListener("click", async () => {
-  try { await api("/api/open", {}); } catch (e) { }
-});
-document.getElementById("b-home").addEventListener("click", () => show("v-start"));
-document.getElementById("b-xhome").addEventListener("click", () => show("v-start"));
-document.getElementById("b-again").addEventListener("click", () => show("v-start"));
+let poll = null;
+function startPoll(){
+  stopPoll();
+  poll = setInterval(tick, 400);
+}
+function stopPoll(){ if (poll) { clearInterval(poll); poll = null; } }
 
-(async function init() {
+async function tick(){
+  let s;
+  try { s = await status(); } catch(e){ return; }
+  if (!s) return;
+  switch (s.state){
+    case "scanning":
+      show("v-work");
+      $("w-title").textContent = "Scanning\u2026";
+      $("b-cancel").style.display = "inline-block";
+      if (s.stage === "walk"){
+        $("w-stage").textContent = "Looking through the folder\u2026 " + fmtCount(s.files_seen) + " files so far";
+        $("w-pct").textContent = "";
+        $("w-fill").style.width = "8%";
+      } else {
+        const pct = s.total ? Math.round(100 * s.files_seen / s.total) : 0;
+        $("w-stage").textContent = "Comparing contents\u2026 " + fmtCount(s.files_seen) + " of " + fmtCount(s.total) + " possible duplicates";
+        $("w-pct").textContent = pct + "%";
+        $("w-fill").style.width = pct + "%";
+      }
+      break;
+    case "scanned": stopPoll(); renderResult(s); break;
+    case "sweeping":
+      show("v-work");
+      $("w-title").textContent = "Tidying copies into holding\u2026";
+      $("b-cancel").style.display = "none";
+      {
+        const pct = s.total ? Math.round(100 * s.done / s.total) : 0;
+        $("w-stage").textContent = fmtCount(s.done) + " of " + fmtCount(s.total) + " groups";
+        $("w-pct").textContent = pct + "%";
+        $("w-fill").style.width = pct + "%";
+      }
+      break;
+    case "swept": stopPoll(); renderDone(s); break;
+    case "undoing":
+      show("v-work");
+      $("w-title").textContent = "Putting everything back\u2026";
+      $("b-cancel").style.display = "none";
+      {
+        const pct = s.total ? Math.round(100 * s.done / s.total) : 0;
+        $("w-stage").textContent = fmtCount(s.done) + " of " + fmtCount(s.total) + " copies";
+        $("w-pct").textContent = pct + "%";
+        $("w-fill").style.width = pct + "%";
+      }
+      break;
+    case "undone": stopPoll(); renderUndone(s); break;
+    case "error": stopPoll(); $("e-msg").textContent = s.error || "Something went wrong."; show("v-error"); break;
+  }
+}
+
+// Buttons
+$("b-scan").onclick = async () => {
+  $("e-pick").style.display = "none";
+  const folder = $("folder").value.trim();
+  if (!folder){ $("e-pick").textContent = "Type or paste a folder path first."; $("e-pick").style.display = "block"; return; }
   try {
-    const s = await status();
-    const chips = document.getElementById("chips");
-    for (const c of s.shortcuts) {
-      const b = document.createElement("button");
-      b.className = "chip";
-      b.textContent = c.label;
-      b.addEventListener("click", () => { document.getElementById("folder").value = c.path; });
-      chips.appendChild(b);
-    }
-    if (s.default_folder) document.getElementById("folder").value = s.default_folder;
-    if (s.state === "scanning") { show("v-scan"); pollScan(); }
-    else if (s.state === "scanned") renderResult(s.result);
-    else if (s.state === "swept") renderDone(s.result);
-  } catch (e) { }
+    await api("/api/scan", {folder});
+    show("v-work");
+    $("w-title").textContent = "Scanning\u2026";
+    $("w-stage").textContent = "Opening the folder\u2026";
+    $("w-fill").style.width = "4%";
+    $("w-pct").textContent = "";
+    startPoll();
+  } catch(e){
+    $("e-pick").textContent = e.message;
+    $("e-pick").style.display = "block";
+  }
+};
+$("folder").addEventListener("keydown", e => { if (e.key === "Enter") $("b-scan").click(); });
+$("b-cancel").onclick = () => api("/api/cancel").catch(()=>{});
+$("b-sweep").onclick = async () => {
+  try { await api("/api/sweep"); show("v-work"); $("w-title").textContent = "Tidying copies into holding\u2026"; startPoll(); }
+  catch(e){ $("e-msg").textContent = e.message; show("v-error"); }
+};
+const undo = async () => {
+  try { await api("/api/undo"); show("v-work"); $("w-title").textContent = "Putting everything back\u2026"; startPoll(); }
+  catch(e){ $("e-msg").textContent = e.message; show("v-error"); }
+};
+$("b-undo1").onclick = undo;
+$("b-undo2").onclick = undo;
+$("b-undo3").onclick = undo;
+$("b-undo4").onclick = undo;
+$("b-open").onclick = () => api("/api/open").catch(()=>{});
+const again = async () => {
+  stopPoll();
+  const s = await status().catch(()=>null);
+  if (s && s.holding){
+    // A previous sweep can still be put back; show that choice.
+    if (s.result && s.state === "scanned"){ renderResult(s); return; }
+    $("u-title").textContent = "A previous tidy is still in holding";
+    $("u-msg").textContent = "There is a Duplicate Sweep holding folder from earlier. Put it back first, or start a fresh check.";
+    $("b-undo4").style.display = "inline-block";
+    show("v-undone");
+    return;
+  }
+  show("v-pick");
+};
+$("b-again1").onclick = again;
+$("b-again2").onclick = again;
+$("b-again3").onclick = again;
+$("b-back1").onclick = () => show("v-pick");
+$("b-retry").onclick = again;
+
+// Boot: load shortcuts, then reflect any in-progress state.
+(async () => {
+  const s = await status().catch(()=>null);
+  if (!s){
+    $("e-msg").textContent = "This window belongs to another Duplicate Sweep session. Open Duplicate Sweep again.";
+    show("v-error");
+    return;
+  }
+  chips = s.shortcuts || [];
+  renderChips(s.default_folder);
+  if (s.state !== "idle") tick();
+  if (["scanning","sweeping","undoing"].includes(s.state)) startPoll();
+  else if (s.state === "scanned") renderResult(s);
+  else if (s.state === "swept") renderDone(s);
+  else if (s.state === "undone") renderUndone(s);
+  else if (s.state === "error"){ $("e-msg").textContent = s.error || "Something went wrong."; show("v-error"); }
+  else if (s.holding){ $("b-undo1"); /* holding can still be put back via Check another folder */ }
 })();
 </script>
 </body>
