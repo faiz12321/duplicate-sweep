@@ -4,13 +4,19 @@ Runs only on this computer (127.0.0.1), behind a per-session key, and shows
 the one-screen app in the default browser. No account, no cloud, nothing
 leaves the PC.
 
-Hardening rules (same contract as our other apps):
+Hardening rules:
 - Binds to 127.0.0.1 only and refuses requests from any other address.
-- Every request needs the per-session key, compared in constant time.
-- Request bodies are capped at 64 KB; oversized ones are refused.
+- Every request needs the per-session key, compared in constant time; the
+  page passes it in a header for API calls so it does not linger in the
+  browser history. Malformed keys fail closed.
+- Request framing is strict: no chunked bodies, one Content-Length, bodies
+  capped at 64 KB, connections time out, and request handlers are bounded.
 - The server only ever scans a folder the user typed, only sweeps the scan
-  it just made, only undoes its own last holding folder, and only opens
-  that same holding folder. It takes no other paths from the network.
+  it just made, only undoes its own current holding folder, and only opens
+  that same holding folder after re-validating it. It takes no other paths
+  from the network.
+- Recovery survives restarts: scanning a folder that already has a holding
+  folder with our journal makes "Put everything back" available again.
 """
 
 from __future__ import annotations
@@ -26,7 +32,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import core, ui
 
 MAX_BODY = 64 * 1024
+MAX_WORKERS = 8
 VERSION = "1.0.0"
+KEY_HEADER = "X-Duplicate-Sweep-Key"
 
 
 class _Cancelled(Exception):
@@ -59,11 +67,11 @@ class _State:
         self.done = 0
         self.result = None
         self.error = None
-        self.holding = None
+        self.holding = None        # current holding folder we may undo
         self._cancel = False
-        self._scan = None      # last core.ScanResult
+        self._scan = None          # last core.ScanResult
         self._scan_root = None
-        self._busy = False     # a background job is running
+        self._busy = False         # a background job is running
 
     def snapshot(self):
         with self.lock:
@@ -75,13 +83,25 @@ class _State:
                 "done": self.done,
                 "result": self.result,
                 "error": self.error,
+                "holding": self.holding,
             }
+
+
+def _key_matches(given, key) -> bool:
+    """Constant-time key check that fails closed on anything unusual."""
+    try:
+        if not isinstance(given, str) or not given:
+            return False
+        return hmac.compare_digest(given.encode("ascii"), key.encode("ascii"))
+    except (TypeError, ValueError, UnicodeEncodeError):
+        return False
 
 
 def make_server(port: int = 0):
     """Create (but do not start) the HTTP server. Returns (server, key)."""
     key = secrets.token_urlsafe(24)
     state = _State()
+    workers = threading.BoundedSemaphore(MAX_WORKERS)
 
     def set_state(**kw):
         with state.lock:
@@ -113,6 +133,13 @@ def make_server(port: int = 0):
             state._scan = result
             state._scan_root = root
             state.result = result.summary()
+            # Restart recovery: if a previous sweep's holding folder with our
+            # journal is still here, offer to put it back.
+            holding = core.holding_path_for(root)
+            manifest = os.path.join(holding, core.MANIFEST_NAME)
+            if (os.path.isdir(holding) and not core._is_link(holding)
+                    and core._manifest_is_ours(manifest)):
+                state.holding = holding
             state.state = "scanned"
             state._busy = False
 
@@ -154,21 +181,31 @@ def make_server(port: int = 0):
             return
         with state.lock:
             state.result = result
-            state.holding = None
+            # Keep recovery available unless every recorded file came back.
+            if result.get("complete"):
+                state.holding = None
             state.state = "undone"
             state._busy = False
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "DuplicateSweep/" + VERSION
 
+        def setup(self):
+            super().setup()
+            try:
+                self.connection.settimeout(15)
+            except OSError:
+                pass
+
         # -- helpers -------------------------------------------------
-        def _ok(self):
+        def _ok(self, allow_query=False):
             if self.client_address[0] not in ("127.0.0.1", "::1"):
                 return False
-            from urllib.parse import urlparse, parse_qs
-            params = parse_qs(urlparse(self.path).query)
-            given = params.get("key", [""])[0]
-            return hmac.compare_digest(given, key)
+            given = self.headers.get(KEY_HEADER)
+            if given is None and allow_query:
+                from urllib.parse import urlparse, parse_qs
+                given = parse_qs(urlparse(self.path).query).get("key", [None])[0]
+            return _key_matches(given, key)
 
         def _send_json(self, obj, code=200):
             body = json.dumps(obj).encode()
@@ -176,13 +213,18 @@ def make_server(port: int = 0):
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
 
         def _read_body(self):
-            length = self.headers.get("Content-Length")
+            if self.headers.get("Transfer-Encoding") is not None:
+                return None
+            lengths = self.headers.get_all("Content-Length") or []
+            if len(lengths) > 1:
+                return None
             try:
-                n = int(length) if length else 0
+                n = int(lengths[0]) if lengths else 0
             except ValueError:
                 return None
             if n > MAX_BODY or n < 0:
@@ -199,21 +241,28 @@ def make_server(port: int = 0):
 
         # -- routes --------------------------------------------------
         def do_GET(self):
-            if not self._ok():
-                self._send_json({"error": "This window belongs to another "
-                                "Duplicate Sweep session. Open the app again."}, 403)
-                return
             from urllib.parse import urlparse
             path = urlparse(self.path).path
             if path == "/":
+                # First page load: the key arrives in the link we opened.
+                if not self._ok(allow_query=True):
+                    self._send_json({"error": "This window belongs to another "
+                                    "Duplicate Sweep session. Open the app again."}, 403)
+                    return
                 body = ui.PAGE.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.end_headers()
                 self.wfile.write(body)
-            elif path == "/api/status":
+                return
+            if not self._ok():
+                self._send_json({"error": "This window belongs to another "
+                                "Duplicate Sweep session. Open the app again."}, 403)
+                return
+            if path == "/api/status":
                 snap = state.snapshot()
                 snap["shortcuts"] = _folder_shortcuts()
                 snap["default_folder"] = snap["shortcuts"][0]["path"] if snap["shortcuts"] else ""
@@ -263,7 +312,7 @@ def make_server(port: int = 0):
                         if state._busy:
                             self._send_json({"error": "It is already working."}, 409)
                             return
-                        if state.state != "scanned" or state._scan is None:
+                        if state.state not in ("scanned", "undone") or state._scan is None:
                             self._send_json({"error": "Scan a folder first."}, 400)
                             return
                         state._busy = True
@@ -289,7 +338,12 @@ def make_server(port: int = 0):
                 elif path == "/api/open":
                     with state.lock:
                         holding = state.holding
-                    if not holding or not os.path.isdir(holding):
+                    if (not holding
+                            or os.path.basename(os.path.normpath(holding)) != core.HOLDING_NAME
+                            or core._is_link(holding)
+                            or not os.path.isdir(holding)
+                            or not core._manifest_is_ours(
+                                os.path.join(holding, core.MANIFEST_NAME))):
                         self._send_json({"error": "The holding folder is not there."}, 400)
                         return
                     _open_folder(holding)
@@ -299,8 +353,28 @@ def make_server(port: int = 0):
             except Exception as e:  # never leak a traceback to the page
                 self._send_json({"error": str(e)}, 400)
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.daemon_threads = True
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def process_request_thread(self, request, client_address):
+            if not workers.acquire(blocking=False):
+                try:
+                    request.sendall(
+                        b"HTTP/1.1 503 Busy\r\nContent-Length: 4\r\n"
+                        b"Connection: close\r\n\r\nbusy")
+                except OSError:
+                    pass
+                try:
+                    request.close()
+                except OSError:
+                    pass
+                return
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                workers.release()
+
+    server = Server(("127.0.0.1", port), Handler)
     return server, key
 
 
@@ -322,7 +396,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="dupesweep",
         description="Duplicate Sweep: find exact duplicate files and tidy them "
-                    "away safely. Nothing is ever deleted.")
+                    "away safely. Duplicate Sweep itself never deletes.")
     parser.add_argument("--port", type=int, default=0,
                         help="Port for the local window (default: pick a free one)")
     parser.add_argument("--no-browser", action="store_true",
