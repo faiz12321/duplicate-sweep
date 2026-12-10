@@ -50,12 +50,29 @@ jobs:
           import os, subprocess, sys
           os.makedirs(os.environ["DUPE_SWEEP_TEST_TMP"], exist_ok=True)
           sys.exit(subprocess.call([sys.executable, "tests/smoke_exe.py", os.path.abspath(r"dist\DuplicateSweep.exe")]))
+      - name: Write third-party notices
+        shell: python
+        run: |
+          text = (
+              "Third-party software bundled inside DuplicateSweep.exe\n\n"
+              "Python 3.12 (PSF License, https://docs.python.org/3/license.html) "
+              "is included by the build tool.\n\n"
+              "PyInstaller 6.22.3 (GPL-2.0 with the bootloader exception, which "
+              "allows use in programs under any license, "
+              "https://pyinstaller.org/en/stable/license.html) built the exe; "
+              "its bootloader is included.\n\n"
+              "The app itself uses only the Python standard library.\n"
+          )
+          open("THIRD-PARTY-NOTICES.txt", "w", encoding="utf-8").write(text)
+          import os, sys
+          if os.path.getsize("THIRD-PARTY-NOTICES.txt") < 300:
+              sys.exit("notices file looks wrong")
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path pkg | Out-Null
           Copy-Item dist\DuplicateSweep.exe pkg\
-          Copy-Item README.md, LICENSE pkg\
+          Copy-Item README.md, LICENSE, THIRD-PARTY-NOTICES.txt pkg\
           (Get-FileHash dist\DuplicateSweep.exe -Algorithm SHA256).Hash | Out-File pkg\DuplicateSweep.exe.sha256.txt -Encoding ascii
           Compress-Archive -Path pkg\* -DestinationPath DuplicateSweep-windows.zip
       - uses: actions/upload-artifact@v4
