@@ -133,13 +133,10 @@ def make_server(port: int = 0):
             state._scan = result
             state._scan_root = root
             state.result = result.summary()
-            # Restart recovery: if a previous sweep's holding folder with our
-            # journal is still here, offer to put it back.
-            holding = core.holding_path_for(root)
-            manifest = os.path.join(holding, core.MANIFEST_NAME)
-            if (os.path.isdir(holding) and not core._is_link(holding)
-                    and core._manifest_is_ours(manifest)):
-                state.holding = holding
+            # Restart recovery: only offer a holding folder that fully
+            # validates for THIS root (registry, journal, binding agree);
+            # never carry one over from a previous folder.
+            state.holding = core.discover_holding(root)
             state.state = "scanned"
             state._busy = False
 
@@ -292,6 +289,11 @@ def make_server(port: int = 0):
                         if state._busy:
                             self._send_json({"error": "It is already working."}, 409)
                             return
+                        # A new scan drops any pairing with a previous
+                        # folder: recovery offers are bound to this root.
+                        state.holding = None
+                        state._scan = None
+                        state._scan_root = None
                         state._busy = True
                         state.state = "scanning"
                         state.stage = "walk"
@@ -338,13 +340,15 @@ def make_server(port: int = 0):
                 elif path == "/api/open":
                     with state.lock:
                         holding = state.holding
-                    if (not holding
-                            or os.path.basename(os.path.normpath(holding)) != core.HOLDING_NAME
-                            or core._is_link(holding)
-                            or not os.path.isdir(holding)
-                            or not core._manifest_is_ours(
-                                os.path.join(holding, core.MANIFEST_NAME))):
+                    if not holding:
                         self._send_json({"error": "The holding folder is not there."}, 400)
+                        return
+                    try:
+                        # Full re-validation: exact on-disk name, link-free
+                        # ancestry, registry + journal + root all agree.
+                        core._journal_state(holding, allow_damaged=True)
+                    except core.UnsafePathError as e:
+                        self._send_json({"error": str(e)}, 400)
                         return
                     _open_folder(holding)
                     self._send_json({"ok": True})
@@ -356,7 +360,8 @@ def make_server(port: int = 0):
     class Server(ThreadingHTTPServer):
         daemon_threads = True
 
-        def process_request_thread(self, request, client_address):
+        def process_request(self, request, client_address):
+            # Bound concurrency BEFORE a thread is spawned, not after.
             if not workers.acquire(blocking=False):
                 try:
                     request.sendall(
@@ -369,6 +374,13 @@ def make_server(port: int = 0):
                 except OSError:
                     pass
                 return
+            try:
+                super().process_request(request, client_address)
+            except Exception:
+                workers.release()
+                raise
+
+        def process_request_thread(self, request, client_address):
             try:
                 super().process_request_thread(request, client_address)
             finally:
