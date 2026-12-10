@@ -10,6 +10,7 @@ import urllib.request
 
 cmd = shlex.split(sys.argv[1], posix=(os.name != "nt"))
 base = os.path.realpath(tempfile.mkdtemp(prefix="smoke", dir=os.environ.get("DUPE_SWEEP_TEST_TMP")))
+os.environ.setdefault("DUPE_SWEEP_REGISTRY", os.path.join(base, "registry.json"))
 proc = None
 try:
     docs = os.path.join(base, "docs")
