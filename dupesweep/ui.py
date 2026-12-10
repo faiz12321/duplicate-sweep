@@ -181,8 +181,7 @@ input[type=text]:focus{border-color:var(--emer)}
           <div class="stat"><div class="n em" id="s-space">0</div><div class="l">space to tidy</div></div>
         </div>
         <p class="note" id="r-skipped"></p>
-        <p class="note">It aims to keep <b>one copy of each file where it is</b> (the one with the shortest path) and moves the extra copies into <b>Duplicate Sweep holding</b> inside the folder you checked.
-          Nothing is deleted by Duplicate Sweep &mdash; delete that folder yourself whenever you are sure.</p>
+        <p class="note">It aims to keep <b>one copy of each file where it is</b> (the one with the shortest path) and moves the extra copies into <b>Duplicate Sweep holding</b> inside the folder you checked. Keep the recovery record with the held copies.</p>
         <div class="row">
           <button class="btn btn-primary" id="b-sweep">Move the extra copies</button>
           <button class="btn btn-ghost" id="b-back1">Back</button>
