@@ -90,6 +90,7 @@ input[type=text]:focus{border-color:var(--emer)}
 }
 .scope b{color:var(--emer)}
 .stage{color:var(--dim);font-size:14px;margin:14px 0 6px;min-height:20px}
+[hidden]{display:none !important}
 .track{height:10px;background:#050c13;border:1px solid var(--line);border-radius:99px;overflow:hidden;margin-bottom:14px}
 .fill{height:100%;width:0%;background:linear-gradient(90deg,#0e5c43,var(--emer));transition:width .3s}
 .sweepfx{position:relative;height:180px;border:1px solid var(--line);border-radius:14px;background:#050c13;overflow:hidden;margin-top:6px}
@@ -136,7 +137,7 @@ input[type=text]:focus{border-color:var(--emer)}
     <section id="v-pick" class="view on">
       <h2>Which folder should it check?</h2>
       <p class="lead">Pick a folder on this PC. It finds exact duplicates inside, keeps one copy of
-        each, and tucks the extras into a <b>&ldquo;Duplicate Sweep holding&rdquo;</b> folder inside it. You can put everything back with one tap until you delete that folder yourself.</p>
+        each, and tucks the extras into a <b>&ldquo;Duplicate Sweep holding&rdquo;</b> folder inside it. If the recovery record is intact, you can put the copies back.</p>
       <div class="field">
         <input id="folder" type="text" placeholder="Type or paste a folder path&hellip;" spellcheck="false">
       </div>
@@ -164,6 +165,7 @@ input[type=text]:focus{border-color:var(--emer)}
     <!-- Results after scan -->
     <section id="v-result" class="view">
       <h2 id="r-title">Scan complete</h2>
+      <p class="note" id="r-folder" style="overflow-wrap:anywhere"></p>
       <div id="r-none" style="display:none">
         <p class="lead okword">No exact duplicates found. That folder is already tidy.</p>
         <div class="row">
@@ -192,12 +194,12 @@ input[type=text]:focus{border-color:var(--emer)}
     <!-- Done -->
     <section id="v-done" class="view">
       <h2 id="d-title">All tidy</h2>
+      <p class="note" id="d-folder" style="overflow-wrap:anywhere"></p>
       <div class="stats">
         <div class="stat"><div class="n em" id="d-moved">0</div><div class="l">copies moved</div></div>
         <div class="stat"><div class="n em" id="d-space">0</div><div class="l">tidied in holding</div></div>
       </div>
-      <p class="note" id="d-note">Your files are in <b>Duplicate Sweep holding</b>, inside the folder you checked. Duplicate Sweep itself never deletes: open the holding folder, and when you are sure,
-        delete it yourself. Made a mistake? Put everything back with one tap.</p>
+      <p class="note" id="d-note">Your files are in <b>Duplicate Sweep holding</b>, inside the folder you checked. Check the files that stayed and keep the recovery record with the held copies. To undo the move, use Put everything back.</p>
       <p class="note warn" id="d-skipped" style="display:none"></p>
       <div class="row">
         <button class="btn btn-ghost" id="b-open">Show me the holding folder</button>
@@ -209,6 +211,7 @@ input[type=text]:focus{border-color:var(--emer)}
     <!-- Restored -->
     <section id="v-undone" class="view">
       <h2 id="u-title">Everything is back</h2>
+      <p class="note" id="u-folder" style="overflow-wrap:anywhere"></p>
       <p class="lead" id="u-msg">Every moved copy is back where it came from.</p>
       <div class="row">
         <button class="btn btn-primary" id="b-again3">Check another folder</button>
@@ -220,8 +223,10 @@ input[type=text]:focus{border-color:var(--emer)}
     <section id="v-error" class="view">
       <h2>Something needs attention</h2>
       <div class="err" id="e-msg"></div>
+      <p class="note" id="e-recovery" style="overflow-wrap:anywhere"></p>
       <div class="row" style="margin-top:16px">
         <button class="btn btn-primary" id="b-retry">Back to the start</button>
+        <button class="btn btn-ghost" id="b-open-error" hidden>Show me the holding folder</button>
       </div>
     </section>
 
@@ -281,7 +286,20 @@ function renderChips(def){
   if (def && !$("folder").value) $("folder").value = def;
 }
 
+let displayed = null;
+function bindView(s, folderLine){
+  displayed = s;
+  $(folderLine).textContent = s.folder ? "Folder: " + s.folder : "";
+}
+function showError(message, recovery){
+  $("e-msg").textContent = message;
+  displayed = recovery || null;
+  $("b-open-error").hidden = !recovery?.holding;
+  $("e-recovery").textContent = recovery?.holding ? "Holding folder: " + recovery.holding + ". Keep the folder and its recovery record. For manual recovery, match each payload ID to its original path in the record and copy the file back without replacing existing files. If the record is unreadable, keep the folder intact and recover from a backup or get help." : "";
+  show("v-error");
+}
 function renderResult(s){
+  bindView(s, "r-folder");
   const r = s.result;
   $("s-files").textContent = fmtCount(r.files_scanned);
   $("s-groups").textContent = fmtCount(r.duplicate_groups);
@@ -300,6 +318,7 @@ function renderResult(s){
 }
 
 function renderDone(s){
+  bindView(s, "d-folder");
   const r = s.result;
   $("d-moved").textContent = fmtCount(r.moved || 0);
   $("d-space").textContent = fmtBytes(r.moved_bytes || 0);
@@ -317,6 +336,7 @@ function renderDone(s){
 }
 
 function renderUndone(s){
+  bindView(s, "u-folder");
   const r = s.result || {};
   const complete = !!r.complete;
   if (complete){
@@ -331,25 +351,41 @@ function renderUndone(s){
     if (r.restored_renamed) parts.push(fmtCount(r.restored_renamed) + " restored with new names (the old spot was taken)");
     if (r.missing) parts.push(fmtCount(r.missing) + " no longer in holding");
     if (r.kept_foreign) parts.push(fmtCount(r.kept_foreign) + " changed file(s) kept safe in holding");
+    if (r.kept_unrecorded_payloads) parts.push(fmtCount(r.kept_unrecorded_payloads) + " unmatched held entries left in place");
     if (r.failed) parts.push(fmtCount(r.failed) + " failed");
     $("u-msg").textContent = parts.join(" \u00b7 ") +
-      ". Anything still in Duplicate Sweep holding stays safe there \u2014 you can try again.";
+      ". Keep the holding folder and its recovery record. You can try again after fixing any issue.";
   }
   $("b-undo4").style.display = s.holding ? "inline-block" : "none";
   show("v-undone");
 }
 
-let poll = null;
-function startPoll(){
+let poll = null, watch = null;
+function startPoll(generation){
   stopPoll();
-  poll = setInterval(tick, 400);
+  const session = {generation, reading: false};
+  watch = session;
+  poll = setInterval(() => tick(session), 400);
+  tick(session);
 }
-function stopPoll(){ if (poll) { clearInterval(poll); poll = null; } }
+function stopPoll(){
+  if (poll) clearInterval(poll);
+  poll = null;
+  watch = null;
+}
 
-async function tick(){
+async function tick(session){
+  if (watch !== session || session.reading) return;
+  session.reading = true;
   let s;
   try { s = await status(); } catch(e){ return; }
-  if (!s) return;
+  finally { session.reading = false; }
+  if (watch !== session || !s) return;
+  if (s.generation !== session.generation){
+    stopPoll();
+    showError("Another window changed the selected folder. Scan the folder you intended again.");
+    return;
+  }
   switch (s.state){
     case "scanning":
       show("v-work");
@@ -366,6 +402,7 @@ async function tick(){
         $("w-fill").style.width = pct + "%";
       }
       break;
+    case "idle": again(); break;
     case "scanned": stopPoll(); renderResult(s); break;
     case "sweeping":
       show("v-work");
@@ -391,7 +428,7 @@ async function tick(){
       }
       break;
     case "undone": stopPoll(); renderUndone(s); break;
-    case "error": stopPoll(); $("e-msg").textContent = s.error || "Something went wrong."; show("v-error"); break;
+    case "error": stopPoll(); showError(s.error || "Something went wrong.", s); break;
   }
 }
 
@@ -401,47 +438,39 @@ $("b-scan").onclick = async () => {
   const folder = $("folder").value.trim();
   if (!folder){ $("e-pick").textContent = "Type or paste a folder path first."; $("e-pick").style.display = "block"; return; }
   try {
-    await api("/api/scan", {folder});
+    const op = await api("/api/scan", {folder});
     show("v-work");
     $("w-title").textContent = "Scanning\u2026";
     $("w-stage").textContent = "Opening the folder\u2026";
     $("w-fill").style.width = "4%";
     $("w-pct").textContent = "";
-    startPoll();
+    startPoll(op.generation);
   } catch(e){
     $("e-pick").textContent = e.message;
     $("e-pick").style.display = "block";
   }
 };
 $("folder").addEventListener("keydown", e => { if (e.key === "Enter") $("b-scan").click(); });
-$("b-cancel").onclick = () => api("/api/cancel").catch(()=>{});
+$("b-cancel").onclick = () => api("/api/cancel", {generation: watch?.generation}).catch(()=>{});
 $("b-sweep").onclick = async () => {
-  try { await api("/api/sweep"); show("v-work"); $("w-title").textContent = "Tidying copies into holding\u2026"; startPoll(); }
-  catch(e){ $("e-msg").textContent = e.message; show("v-error"); }
+  try { const op = await api("/api/sweep", {generation: displayed?.generation}); show("v-work"); $("w-title").textContent = "Tidying copies into holding\u2026"; startPoll(op.generation); }
+  catch(e){ showError(e.message, null); }
 };
 const undo = async () => {
-  try { await api("/api/undo"); show("v-work"); $("w-title").textContent = "Putting everything back\u2026"; startPoll(); }
-  catch(e){ $("e-msg").textContent = e.message; show("v-error"); }
+  try { const op = await api("/api/undo", {generation: displayed?.generation}); show("v-work"); $("w-title").textContent = "Putting everything back\u2026"; startPoll(op.generation); }
+  catch(e){ showError(e.message, null); }
 };
 $("b-undo1").onclick = undo;
 $("b-undo2").onclick = undo;
 $("b-undo3").onclick = undo;
 $("b-undo4").onclick = undo;
-$("b-open").onclick = () => api("/api/open").catch(()=>{});
-const again = async () => {
-  stopPoll();
-  const s = await status().catch(()=>null);
-  if (s && s.holding){
-    // A previous sweep can still be put back; show that choice.
-    if (s.result && s.state === "scanned"){ renderResult(s); return; }
-    $("u-title").textContent = "A previous tidy is still in holding";
-    $("u-msg").textContent = "There is a Duplicate Sweep holding folder from earlier. Put it back first, or start a fresh check.";
-    $("b-undo4").style.display = "inline-block";
-    show("v-undone");
-    return;
-  }
-  show("v-pick");
+const openHolding = async () => {
+  try { await api("/api/open", {generation: displayed?.generation}); }
+  catch(e){ showError(e.message, displayed); }
 };
+$("b-open").onclick = openHolding;
+$("b-open-error").onclick = openHolding;
+const again = () => { stopPoll(); displayed = null; show("v-pick"); };
 $("b-again1").onclick = again;
 $("b-again2").onclick = again;
 $("b-again3").onclick = again;
@@ -458,13 +487,13 @@ $("b-retry").onclick = again;
   }
   chips = s.shortcuts || [];
   renderChips(s.default_folder);
-  if (s.state !== "idle") tick();
-  if (["scanning","sweeping","undoing"].includes(s.state)) startPoll();
+
+  if (["scanning","sweeping","undoing"].includes(s.state)) startPoll(s.generation);
   else if (s.state === "scanned") renderResult(s);
   else if (s.state === "swept") renderDone(s);
   else if (s.state === "undone") renderUndone(s);
-  else if (s.state === "error"){ $("e-msg").textContent = s.error || "Something went wrong."; show("v-error"); }
-  else if (s.holding){ $("b-undo1"); /* holding can still be put back via Check another folder */ }
+  else if (s.state === "error"){ showError(s.error || "Something went wrong.", s); }
+
 })();
 </script>
 </body>
