@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -89,6 +90,9 @@ class ServerCase(unittest.TestCase):
         return "http://127.0.0.1:%d%s" % (self.port, path)
 
     def api(self, path, **kw):
+        if path in ("/api/sweep", "/api/undo", "/api/open", "/api/cancel") and kw.get("body") == {}:
+            _, status = self.api("/api/status")
+            kw["body"] = {"generation": status["generation"]}
         return http(self.url(path), key=self.key, **kw)
 
     def wait_state(self, want, timeout=30):
@@ -274,7 +278,51 @@ class TestRecoveryPairing(ServerCase):
         self.assertEqual(code, 400)
 
 
+    def test_other_tab_stale_move_and_restore_are_rejected(self):
+        from pathlib import Path
+        first, second = make_dup_tree(), make_dup_tree()
+        for root in (first, second):
+            self.addCleanup(shutil.rmtree, root, True)
+        self.api("/api/scan", body={"folder": first})
+        first_scan = self.wait_state("scanned")
+        self.api("/api/sweep", body={"generation": first_scan["generation"]})
+        first_holding = self.wait_state("swept")
+        self.api("/api/scan", body={"folder": second})
+        second_scan = self.wait_state("scanned")
+        self.assertEqual(second_scan["folder"], second)
+        code, _ = self.api("/api/sweep", body={"generation": first_scan["generation"]})
+        self.assertEqual(code, 409)
+        self.assertFalse(Path(core.holding_path_for(second)).exists())
+        self.api("/api/sweep", body={"generation": second_scan["generation"]})
+        second_holding = self.wait_state("swept")
+        code, _ = self.api("/api/undo", body={"generation": first_holding["generation"]})
+        self.assertEqual(code, 409)
+        for root in (first, second):
+            self.assertEqual(len(list((Path(core.holding_path_for(root)) / core.PAYLOAD_DIR).iterdir())), 2)
+        self.api("/api/undo", body={"generation": second_holding["generation"]})
+        self.assertTrue(self.wait_state("undone")["result"]["complete"])
+
+
 class TestRecoveryAcrossRestart(ServerCase):
+    def test_invalid_header_only_exposes_manual_recovery(self):
+        root = make_dup_tree()
+        self.addCleanup(shutil.rmtree, root, True)
+        core.sweep(core.scan(root).groups, root)
+        holding = core.holding_path_for(core.check_root(root))
+        manifest = os.path.join(holding, core.MANIFEST_NAME)
+        write(manifest, b"Unreadable record\n")
+        payload = os.path.join(holding, core.PAYLOAD_DIR)
+        before = sorted(os.listdir(payload))
+        self.assertEqual(self.api("/api/scan", body={"folder": root})[0], 200)
+        s = self.wait_state("error")
+        self.assertEqual(s["holding"], holding)
+        self.assertTrue(s["manual_holding"])
+        self.assertEqual(self.api("/api/undo", body={})[0], 400)
+        with mock.patch.object(server, "_open_folder") as opener:
+            self.assertEqual(self.api("/api/open", body={})[0], 200)
+            opener.assert_called_once_with(holding)
+        self.assertEqual(sorted(os.listdir(payload)), before)
+
     def test_holding_rediscovered_after_restart(self):
         root = make_dup_tree()
         self.addCleanup(shutil.rmtree, root, True)
