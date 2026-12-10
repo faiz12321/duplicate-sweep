@@ -213,23 +213,23 @@ class TestSweepAndUndo(TempTreeCase):
         holding = core.holding_path_for(self.dir)
         precious = self.p("precious.txt")
         write(precious, b"precious")
+        fh = core._content_id(precious, os.path.getsize(precious))
         manifest = os.path.join(holding, core.MANIFEST_NAME)
         with open(manifest, "a", encoding="utf-8") as f:
-            f.write(json.dumps({
-                "name": "../precious.txt",
-                "original": "../precious.txt",
-                "sha256": core._content_id(precious, os.path.getsize(precious)),
-                "size": 8,
-            }) + "\n")
-            f.write(json.dumps({
-                "name": "..\\precious.txt",
-                "original": "..\\precious.txt",
-                "sha256": "x",
-                "size": 8,
-            }) + "\n")
+            for bad_name in ("../precious.txt", "..\\precious.txt"):
+                f.write(json.dumps({
+                    "id": "forged1",
+                    "name": bad_name,
+                    "original": bad_name,
+                    "hash": fh,
+                    "size": 8,
+                    "algo": core.HASH_ALGO,
+                }) + "\n")
         back = core.undo(holding)
         self.assertEqual(back["kept_foreign"], 2)
         self.assertTrue(os.path.exists(precious))
+        with open(precious, "rb") as f:
+            self.assertEqual(f.read(), b"precious")
 
     def test_user_file_in_holding_is_kept(self):
         paths, content = self.make_dupes(2)
@@ -272,6 +272,82 @@ class TestSweepAndUndo(TempTreeCase):
         self.assertEqual(back["restored"], 0)
         self.assertEqual(back["kept_foreign"], 1)
 
+    def test_torn_final_manifest_line_is_tolerated(self):
+        # An interrupted append can leave half a JSON line at the end;
+        # the rest of the journal must still restore.
+        paths, content = self.make_dupes(2)
+        r = core.scan(self.dir)
+        core.sweep(r.groups, self.dir)
+        holding = core.holding_path_for(self.dir)
+        manifest = os.path.join(holding, core.MANIFEST_NAME)
+        with open(manifest, "a", encoding="utf-8") as f:
+            f.write('{"id": "abc123", "name": "sub/f')
+        back = core.undo(holding)
+        self.assertEqual(back["restored"], 1)
+        self.assertGreaterEqual(back["kept_foreign"], 1)
+
+    def test_manifest_root_binding_is_enforced(self):
+        paths, content = self.make_dupes(2)
+        r = core.scan(self.dir)
+        core.sweep(r.groups, self.dir)
+        holding = core.holding_path_for(self.dir)
+        manifest = os.path.join(holding, core.MANIFEST_NAME)
+        # Rebind the journal header to a different folder: undo must refuse.
+        with open(manifest, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+        header = json.loads(lines[0])
+        header["root"] = self.p("somewhere", "else")
+        lines[0] = json.dumps(header) + "\n"
+        with open(manifest, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        with self.assertRaises(core.UnsafePathError):
+            core.undo(holding)
+
+    def test_undo_refuses_wrong_case_folder_name(self):
+        wrong = self.p("duplicate sweep holding")  # lowercase: not ours
+        os.makedirs(wrong)
+        write(os.path.join(wrong, core.MANIFEST_NAME),
+              b'{"manifest": "' + core.MANIFEST_HEADER.encode() + b'", "root": "/x"}\n')
+        with self.assertRaises(core.UnsafePathError):
+            core.undo(wrong)
+
+    def test_size_mismatch_in_holding_is_kept_foreign(self):
+        paths, content = self.make_dupes(2)
+        r = core.scan(self.dir)
+        core.sweep(r.groups, self.dir)
+        holding = core.holding_path_for(self.dir)
+        moved = []
+        for dirpath, _, files in os.walk(holding):
+            for fn in files:
+                if fn != core.MANIFEST_NAME:
+                    moved.append(os.path.join(dirpath, fn))
+        self.assertEqual(len(moved), 1)
+        write(moved[0], b"different length content entirely")
+        back = core.undo(holding)
+        self.assertEqual(back["restored"], 0)
+        self.assertEqual(back["kept_foreign"], 1)
+        self.assertFalse(back["complete"])
+
+    def test_partial_undo_reports_incomplete_and_retry_works(self):
+        paths, content = self.make_dupes(2)
+        r = core.scan(self.dir)
+        core.sweep(r.groups, self.dir)
+        holding = core.holding_path_for(self.dir)
+        moved = []
+        for dirpath, _, files in os.walk(holding):
+            for fn in files:
+                if fn != core.MANIFEST_NAME:
+                    moved.append(os.path.join(dirpath, fn))
+        write(moved[0], b"tampered while in holding")
+        back = core.undo(holding)
+        self.assertFalse(back["complete"])
+        self.assertEqual(back["kept_foreign"], 1)
+        # Fix the held copy and retry: now it restores cleanly.
+        write(moved[0], content)
+        back2 = core.undo(holding)
+        self.assertTrue(back2["complete"])
+        self.assertEqual(back2["restored"], 1)
+
     def test_manifest_rejects_junk_lines(self):
         paths, content = self.make_dupes(2)
         r = core.scan(self.dir)
@@ -285,6 +361,111 @@ class TestSweepAndUndo(TempTreeCase):
         back = core.undo(holding)
         self.assertEqual(back["restored"], 1)
         self.assertGreaterEqual(back["kept_foreign"], 3)
+
+
+class TestSweepSafety(TempTreeCase):
+    def make_dupes(self, n=2):
+        content = b"dup-content-" + str(time.time()).encode()
+        paths = []
+        for i in range(n):
+            p = self.p("folder%d" % i, "file%d.txt" % i)
+            write(p, content)
+            paths.append(p)
+        return paths, content
+
+    def test_member_changed_after_scan_skips_whole_group(self):
+        # Editing any copy after the scan must leave the whole set alone:
+        # partial sweeps of a changed set are how copies get lost.
+        paths, content = self.make_dupes(3)
+        r = core.scan(self.dir)
+        write(paths[0], b"one copy was edited after the scan")
+        out = core.sweep(r.groups, self.dir)
+        self.assertEqual(out["moved"], 0)
+        self.assertGreaterEqual(out["skipped_changed"] + out["skipped_winner"], 1)
+        for p in paths:
+            self.assertTrue(os.path.exists(p))
+
+    def test_winner_deleted_after_scan_skips_whole_group(self):
+        paths, content = self.make_dupes(3)
+        r = core.scan(self.dir)
+        winner = core.pick_winner(paths)
+        os.remove(winner)
+        out = core.sweep(r.groups, self.dir)
+        self.assertEqual(out["moved"], 0)
+        self.assertEqual(out["skipped_winner"], 2)
+
+    def test_hard_linked_copies_are_one_file(self):
+        content = b"hardlink-content"
+        a = self.p("a.txt")
+        write(a, content)
+        b = self.p("b.txt")
+        try:
+            os.link(a, b)
+        except (OSError, NotImplementedError):
+            self.skipTest("no hard links here")
+        r = core.scan(self.dir)
+        self.assertEqual(len(r.groups), 0)
+
+    def test_original_named_like_the_manifest_round_trips(self):
+        content = b"manifest-lookalike"
+        write(self.p("one", core.MANIFEST_NAME), content)
+        write(self.p("two", core.MANIFEST_NAME), content)
+        r = core.scan(self.dir)
+        self.assertEqual(len(r.groups), 1)
+        out = core.sweep(r.groups, self.dir)
+        self.assertEqual(out["moved"], 1)
+        back = core.undo(core.holding_path_for(self.dir))
+        self.assertEqual(back["restored"], 1)
+        self.assertTrue(back["complete"])
+        for sub in ("one", "two"):
+            p = self.p(sub, core.MANIFEST_NAME)
+            self.assertTrue(os.path.exists(p))
+            with open(p, "rb") as f:
+                self.assertEqual(f.read(), content)
+
+    def test_odd_name_round_trips(self):
+        content = b"odd-name-content"
+        write(self.p("a", "..notes"), content)
+        write(self.p("b", "..notes"), content)
+        r = core.scan(self.dir)
+        self.assertEqual(len(r.groups), 1)
+        out = core.sweep(r.groups, self.dir)
+        self.assertEqual(out["moved"], 1)
+        back = core.undo(core.holding_path_for(self.dir))
+        self.assertEqual(back["restored"], 1)
+        self.assertTrue(back["complete"])
+
+    def test_concurrent_sweep_is_refused(self):
+        self.make_dupes(2)
+        r = core.scan(self.dir)
+        with core.RootLock(self.dir):
+            with self.assertRaises(core.UnsafePathError):
+                core.sweep(r.groups, self.dir)
+
+    def test_linked_ancestor_root_is_refused(self):
+        real = self.p("real")
+        os.makedirs(real)
+        link = self.p("linkdir")
+        try:
+            os.symlink(real, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlink permission")
+        with self.assertRaises(core.UnsafePathError):
+            core.scan(os.path.join(link, "sub"))
+
+
+class TestRecordNames(unittest.TestCase):
+    def test_reserved_and_dangerous_names_rejected(self):
+        for bad in ("..", "../x", "a/../b", "NUL", "con.txt", "aux",
+                    "COM1", "lpt9.dat", "a:b", "C:\\temp\\x", "/abs/path",
+                    "trail ", "trail.", "x" * 2000, "", None, 42):
+            self.assertIsNone(core._safe_record_name(bad), bad)
+
+    def test_ordinary_names_allowed(self):
+        for good in ("..notes", "file.txt", "sub/dir/file.bin", "a b.txt",
+                     ".hidden", "noext"):
+            self.assertEqual(core._safe_record_name(good),
+                             os.path.normpath(good), good)
 
 
 class TestWinnerRule(TempTreeCase):
