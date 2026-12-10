@@ -33,7 +33,7 @@ from . import core, ui
 
 MAX_BODY = 64 * 1024
 MAX_WORKERS = 8
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 KEY_HEADER = "X-Duplicate-Sweep-Key"
 
 
