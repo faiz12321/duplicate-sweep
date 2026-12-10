@@ -100,6 +100,8 @@ def cmd_undo(args):
         print("No longer in holding: %d" % result["missing"])
     if result["kept_foreign"]:
         print("Changed files kept safe in holding: %d" % result["kept_foreign"])
+    if result["kept_unrecorded_payloads"]:
+        print("Unmatched held entries left in place: %d" % result["kept_unrecorded_payloads"])
     if result["kept_unrecorded"]:
         print("Unrecorded files kept safe in holding: %d" % result["kept_unrecorded"])
     if result["failed"]:
