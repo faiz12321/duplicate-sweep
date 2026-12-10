@@ -44,7 +44,7 @@ def cmd_scan(args):
     if not s["duplicate_groups"]:
         print("\nNo exact duplicates found. That folder is already tidy.")
         return 0
-    print("\nNext step: python -m dupesweep sweep %s" % args.folder)
+    print("\nTo move the extra copies, use the sweep command with the same folder.")
     return 0
 
 
@@ -66,21 +66,25 @@ def cmd_sweep(args):
     print()
     print("Moved %d extra copies (%s) into:" % (result["moved"], core.human_bytes(result["moved_bytes"])))
     print("  %s" % result["holding"])
-    if result["skipped_winner"]:
-        print("Left %d group(s) in place because the kept copy changed." % result["skipped_winner"])
+    if result["groups_skipped_winner"]:
+        print("Left %d group(s) in place because the kept copy changed." % result["groups_skipped_winner"])
+    if result["groups_skipped_changed"]:
+        print("Left %d group(s) in place because a copy changed." % result["groups_skipped_changed"])
     if result["failed"]:
         print("Could not move %d file(s)." % result["failed"])
-    print("Nothing is deleted. To put everything back: python -m dupesweep undo %s" % result["holding"])
-    return 1 if (result["failed"] or result["skipped_winner"]) else 0
+    print("To restore recorded copies, use the undo command with the holding folder shown above.")
+    return 1 if (result["failed"] or result["groups_skipped_winner"] or result["groups_skipped_changed"]) else 0
 
 
 def cmd_undo(args):
     # Accept either the holding folder itself or the folder that was swept.
     target = args.holding
     if os.path.basename(os.path.normpath(target)) != core.HOLDING_NAME:
-        candidate = os.path.join(target, core.HOLDING_NAME)
-        if os.path.isdir(candidate):
-            target = candidate
+        try:
+            target = core.holding_path_for(core.check_root(target))
+        except core.UnsafePathError as e:
+            print("\nCannot undo: %s" % e)
+            return 1
     try:
         result = core.undo(target, progress=_progress)
     except Exception as e:
@@ -101,7 +105,7 @@ def cmd_undo(args):
     if result["failed"]:
         print("Failed:              %d" % result["failed"])
     if result["complete"]:
-        print("\nEverything is back where it came from.")
+        print("\nNo recorded copies are waiting to be restored.")
         return 0
     print("\nSome files are still in the holding folder; they stay safe there. "
           "Fix what blocked them and run undo again.")
