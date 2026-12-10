@@ -24,7 +24,7 @@ def write(path, data: bytes):
 
 def make_dup_tree():
     """A small tree with two duplicate groups and one unique file."""
-    root = tempfile.mkdtemp(prefix="ds_srv_")
+    root = tempfile.mkdtemp(prefix="ds_srv_", dir=os.environ.get("DUPE_SWEEP_TEST_TMP"))
     write(os.path.join(root, "docs", "report.pdf"), b"dup-content-A" * 100)
     write(os.path.join(root, "misc", "copy of report.pdf"), b"dup-content-A" * 100)
     write(os.path.join(root, "photo.jpg"), b"dup-content-B" * 50)
@@ -72,7 +72,18 @@ class ServerCase(unittest.TestCase):
         self.addCleanup(self.httpd.shutdown)
 
     def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="ds_srv_env_")
+        self._old_reg = os.environ.get("DUPE_SWEEP_REGISTRY")
+        os.environ["DUPE_SWEEP_REGISTRY"] = os.path.join(self._tmp, "registry.json")
+        self.addCleanup(self._restore_env)
         self.start_server()
+
+    def _restore_env(self):
+        if self._old_reg is None:
+            os.environ.pop("DUPE_SWEEP_REGISTRY", None)
+        else:
+            os.environ["DUPE_SWEEP_REGISTRY"] = self._old_reg
+        shutil.rmtree(self._tmp, ignore_errors=True)
 
     def url(self, path):
         return "http://127.0.0.1:%d%s" % (self.port, path)
@@ -217,7 +228,7 @@ class TestFlow(ServerCase):
                 self.assertEqual(f.read(), content)
 
     def test_cancel_scan(self):
-        root = tempfile.mkdtemp(prefix="ds_srv_cancel_")
+        root = tempfile.mkdtemp(prefix="ds_srv_cancel_", dir=os.environ.get("DUPE_SWEEP_TEST_TMP"))
         self.addCleanup(shutil.rmtree, root, True)
         for i in range(4000):
             write(os.path.join(root, "d%d" % (i % 8), "f%04d.txt" % i),
@@ -236,6 +247,31 @@ class TestFlow(ServerCase):
                 break
             time.sleep(0.05)
         self.assertIn(final, ("idle", "scanned"))
+
+
+class TestRecoveryPairing(ServerCase):
+    def test_scan_of_second_folder_drops_first_folders_holding(self):
+        # Reviewer repro: sweep folder 1, then scan folder 2; folder 2's
+        # status must not still offer folder 1's holding folder.
+        root1 = make_dup_tree()
+        self.addCleanup(shutil.rmtree, root1, True)
+        root2 = make_dup_tree()
+        self.addCleanup(shutil.rmtree, root2, True)
+
+        code, _ = self.api("/api/scan", body={"folder": root1})
+        self.assertEqual(code, 200)
+        self.wait_state("scanned")
+        code, _ = self.api("/api/sweep", body={})
+        self.assertEqual(code, 200)
+        s = self.wait_state("swept")
+        self.assertTrue(s["holding"])
+
+        code, _ = self.api("/api/scan", body={"folder": root2})
+        self.assertEqual(code, 200)
+        s = self.wait_state("scanned")
+        self.assertIsNone(s["holding"])
+        code, data = self.api("/api/undo", body={})
+        self.assertEqual(code, 400)
 
 
 class TestRecoveryAcrossRestart(ServerCase):
