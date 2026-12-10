@@ -1,0 +1,112 @@
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. v1.0.0"
+        required: true
+      dry_run:
+        description: "true = build and attach to the run only, no tag or release"
+        required: false
+        default: "true"
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      DUPE_SWEEP_TEST_TMP: ${{ github.workspace }}/tmp-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest
+      - name: Prepare scratch folder
+        shell: python
+        run: |
+          import os; os.makedirs(os.environ["DUPE_SWEEP_TEST_TMP"], exist_ok=True)
+      - run: python -m pytest -q
+      - run: python tests/smoke_exe.py "python run.py"
+  build-windows:
+    needs: test
+    runs-on: windows-latest
+    env:
+      DUPE_SWEEP_TEST_TMP: ${{ github.workspace }}/tmp-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build DuplicateSweep.exe
+        run: |
+          python -m pip install pyinstaller==6.22.3
+          pyinstaller --onefile --name DuplicateSweep --exclude-module tkinter run.py
+      - name: Smoke test the exe
+        shell: python
+        run: |
+          import os, subprocess, sys
+          os.makedirs(os.environ["DUPE_SWEEP_TEST_TMP"], exist_ok=True)
+          sys.exit(subprocess.call([sys.executable, "tests/smoke_exe.py", os.path.abspath(r"dist\DuplicateSweep.exe")]))
+      - name: Write third-party notices
+        shell: python
+        run: |
+          text = (
+              "Third-party software bundled inside DuplicateSweep.exe\n\n"
+              "Python 3.12 (PSF License, https://docs.python.org/3/license.html) "
+              "is included by the build tool.\n\n"
+              "PyInstaller 6.22.3 (GPL-2.0 with the bootloader exception, which "
+              "allows use in programs under any license, "
+              "https://pyinstaller.org/en/stable/license.html) built the exe; "
+              "its bootloader is included.\n\n"
+              "The app itself uses only the Python standard library.\n"
+          )
+          open("THIRD-PARTY-NOTICES.txt", "w", encoding="utf-8").write(text)
+          import os, sys
+          if os.path.getsize("THIRD-PARTY-NOTICES.txt") < 300:
+              sys.exit("notices file looks wrong")
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path pkg | Out-Null
+          Copy-Item dist\DuplicateSweep.exe pkg\
+          Copy-Item README.md, LICENSE, THIRD-PARTY-NOTICES.txt pkg\
+          (Get-FileHash dist\DuplicateSweep.exe -Algorithm SHA256).Hash | Out-File pkg\DuplicateSweep.exe.sha256.txt -Encoding ascii
+          Compress-Archive -Path pkg\* -DestinationPath DuplicateSweep-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DuplicateSweep-windows
+          path: DuplicateSweep-windows.zip
+  release:
+    needs: build-windows
+    if: ${{ github.event.inputs.dry_run == 'false' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ github.event.inputs.version }}
+    steps:
+      - name: Check the version looks like v1.2.3
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then echo "Version must look like v1.2.3"; exit 1; fi
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: DuplicateSweep-windows
+      - name: Source archive
+        run: |
+          git archive --format=zip --prefix=duplicate-sweep/ -o "DuplicateSweep-source-$VERSION.zip" HEAD
+      - name: Refuse an existing tag
+        run: |
+          git fetch --tags --quiet
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then echo "Tag $VERSION already exists"; exit 1; fi
+      - name: Create a DRAFT release (the tag is made when you publish the draft)
+        run: |
+          SHA=$(unzip -p DuplicateSweep-windows.zip DuplicateSweep.exe | sha256sum | cut -d' ' -f1)
+          gh release create "$VERSION" --draft --target "$GITHUB_SHA" --title "Duplicate Sweep $VERSION" --notes "Unsigned Windows app: SmartScreen may warn on first run, see the Limits section in the README. DuplicateSweep-windows.zip has the exe, README, license, third-party notices and a SHA256 checksum. The source zip is this exact version of the code. DuplicateSweep.exe SHA-256: $SHA" DuplicateSweep-windows.zip "DuplicateSweep-source-$VERSION.zip"
+        env:
+          GH_TOKEN: ${{ github.token }}
