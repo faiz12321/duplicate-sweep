@@ -71,6 +71,8 @@ class _State:
         self._cancel = False
         self._scan = None          # last core.ScanResult
         self._scan_root = None
+        self.generation = None
+        self.manual_holding = False
         self._busy = False         # a background job is running
 
     def snapshot(self):
@@ -84,6 +86,9 @@ class _State:
                 "result": self.result,
                 "error": self.error,
                 "holding": self.holding,
+                "manual_holding": self.manual_holding,
+                "folder": self._scan_root,
+                "generation": self.generation,
             }
 
 
@@ -92,7 +97,7 @@ def _key_matches(given, key) -> bool:
     try:
         if not isinstance(given, str) or not given:
             return False
-        return hmac.compare_digest(given.encode("ascii"), key.encode("ascii"))
+        return isinstance(key, str) and hmac.compare_digest(given.encode("ascii"), key.encode("ascii"))
     except (TypeError, ValueError, UnicodeEncodeError):
         return False
 
@@ -129,6 +134,7 @@ def make_server(port: int = 0):
         except Exception as e:  # UnsafePathError included
             set_state(state="error", error=str(e), _busy=False)
             return
+        holding, manual = core.discover_holding(root)
         with state.lock:
             state._scan = result
             state._scan_root = root
@@ -136,8 +142,10 @@ def make_server(port: int = 0):
             # Restart recovery: only offer a holding folder that fully
             # validates for THIS root (registry, journal, binding agree);
             # never carry one over from a previous folder.
-            state.holding = core.discover_holding(root)
-            state.state = "scanned"
+            state.holding, state.manual_holding = holding, manual
+            state.state = "error" if manual else "scanned"
+            if manual:
+                state.error = "Automatic recovery is unavailable for this holding folder. No files were moved."
             state._busy = False
 
     def run_sweep():
@@ -153,7 +161,8 @@ def make_server(port: int = 0):
         try:
             result = core.sweep(scan_result.groups, root, progress=progress)
         except Exception as e:
-            set_state(state="error", error=str(e), _busy=False)
+            holding = core.local_holding_path(root)
+            set_state(state="error", error=str(e), holding=holding, _busy=False)
             return
         with state.lock:
             state.result = result
@@ -292,8 +301,10 @@ def make_server(port: int = 0):
                         # A new scan drops any pairing with a previous
                         # folder: recovery offers are bound to this root.
                         state.holding = None
+                        state.manual_holding = False
                         state._scan = None
-                        state._scan_root = None
+                        state._scan_root = root
+                        state.generation = generation = secrets.token_urlsafe(24)
                         state._busy = True
                         state.state = "scanning"
                         state.stage = "walk"
@@ -303,9 +314,12 @@ def make_server(port: int = 0):
                         state.error = None
                         state._cancel = False
                     threading.Thread(target=run_scan, args=(root,), daemon=True).start()
-                    self._send_json({"started": True})
+                    self._send_json({"started": True, "generation": generation})
                 elif path == "/api/cancel":
                     with state.lock:
+                        if not _key_matches(body.get("generation"), state.generation):
+                            self._send_json({"error": "This view is out of date."}, 409)
+                            return
                         if state.state == "scanning":
                             state._cancel = True
                     self._send_json({"ok": True})
@@ -317,40 +331,45 @@ def make_server(port: int = 0):
                         if state.state not in ("scanned", "undone") or state._scan is None:
                             self._send_json({"error": "Scan a folder first."}, 400)
                             return
+                        if not _key_matches(body.get("generation"), state.generation):
+                            self._send_json({"error": "This view is out of date. Scan the intended folder again. No files were moved."}, 409)
+                            return
+                        state.generation = generation = secrets.token_urlsafe(24)
                         state._busy = True
                         state.state = "sweeping"
                         state.done = 0
                         state.total = 0
                     threading.Thread(target=run_sweep, daemon=True).start()
-                    self._send_json({"started": True})
+                    self._send_json({"started": True, "generation": generation})
                 elif path == "/api/undo":
                     with state.lock:
                         if state._busy:
                             self._send_json({"error": "It is already working."}, 409)
                             return
-                        if not state.holding:
+                        if not state.holding or state.manual_holding:
                             self._send_json({"error": "There is nothing to put back."}, 400)
                             return
+                        if not _key_matches(body.get("generation"), state.generation):
+                            self._send_json({"error": "This view is out of date. Scan the intended folder again. No files were moved."}, 409)
+                            return
+                        state.generation = generation = secrets.token_urlsafe(24)
                         state._busy = True
                         state.state = "undoing"
                         state.done = 0
                         state.total = 0
                     threading.Thread(target=run_undo, daemon=True).start()
-                    self._send_json({"started": True})
+                    self._send_json({"started": True, "generation": generation})
                 elif path == "/api/open":
                     with state.lock:
+                        if not _key_matches(body.get("generation"), state.generation):
+                            self._send_json({"error": "This view is out of date. Scan the intended folder again."}, 409)
+                            return
                         holding = state.holding
-                    if not holding:
-                        self._send_json({"error": "The holding folder is not there."}, 400)
-                        return
-                    try:
-                        # Full re-validation: exact on-disk name, link-free
-                        # ancestry, registry + journal + root all agree.
-                        core._journal_state(holding, allow_damaged=True)
-                    except core.UnsafePathError as e:
-                        self._send_json({"error": str(e)}, 400)
-                        return
-                    _open_folder(holding)
+                        root = state._scan_root
+                        if not holding or not root or core.local_holding_path(root) != holding:
+                            self._send_json({"error": "The holding folder is not there or is unsafe to open."}, 400)
+                            return
+                        _open_folder(holding)
                     self._send_json({"ok": True})
                 else:
                     self._send_json({"error": "Not found."}, 404)
