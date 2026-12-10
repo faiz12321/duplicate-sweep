@@ -1,0 +1,64 @@
+name: tests
+on: [push, workflow_dispatch]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      DUPE_SWEEP_TEST_TMP: ${{ github.workspace }}/tmp-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test runner
+        run: python -m pip install pytest
+      - name: Prepare scratch folder
+        shell: python
+        run: |
+          import os; os.makedirs(os.environ["DUPE_SWEEP_TEST_TMP"], exist_ok=True)
+      - name: Unit, safety and server tests
+        shell: bash
+        run: |
+          set +e
+          python -m pytest -v -rA 2>&1 | tee test-out.txt
+          rc=${PIPESTATUS[0]}
+          { echo "### Tests on ${{ matrix.os }} (exit $rc)"; echo '```'; grep -E "FAILED|ERROR|passed|failed" test-out.txt | head -30; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Smoke test from source
+        run: python tests/smoke_exe.py "python run.py"
+  build-windows:
+    needs: test
+    runs-on: windows-latest
+    env:
+      DUPE_SWEEP_TEST_TMP: ${{ github.workspace }}/tmp-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build DuplicateSweep.exe
+        run: |
+          python -m pip install pyinstaller==6.22.3
+          pyinstaller --onefile --name DuplicateSweep --exclude-module tkinter run.py
+      - name: Smoke test the exe
+        shell: python
+        run: |
+          import os, subprocess, sys
+          os.makedirs(os.environ["DUPE_SWEEP_TEST_TMP"], exist_ok=True)
+          sys.exit(subprocess.call([sys.executable, "tests/smoke_exe.py", os.path.abspath(r"dist\DuplicateSweep.exe")]))
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path pkg | Out-Null
+          Copy-Item dist\DuplicateSweep.exe pkg\
+          Copy-Item README.md, LICENSE pkg\
+          (Get-FileHash dist\DuplicateSweep.exe -Algorithm SHA256).Hash | Out-File pkg\DuplicateSweep.exe.sha256.txt -Encoding ascii
+          Compress-Archive -Path pkg\* -DestinationPath DuplicateSweep-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DuplicateSweep-windows
+          path: DuplicateSweep-windows.zip
