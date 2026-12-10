@@ -42,6 +42,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check the version matches the app
+        shell: python
+        run: |
+          import re, sys
+          want = "${{ github.event.inputs.version }}".lstrip("v")
+          src = open("dupesweep/server.py", encoding="utf-8").read()
+          m = re.search(r'^VERSION = "([^"]+)"', src, re.M)
+          if not m or m.group(1) != want:
+              sys.exit("server.py VERSION (%s) != requested %s" % (m.group(1) if m else "missing", want))
       - name: Build DuplicateSweep.exe
         run: |
           python -m pip install pyinstaller==6.22.3
