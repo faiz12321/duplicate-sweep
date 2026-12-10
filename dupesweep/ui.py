@@ -182,6 +182,7 @@ input[type=text]:focus{border-color:var(--emer)}
         </div>
         <p class="note" id="r-skipped"></p>
         <p class="note">It aims to keep <b>one copy of each file where it is</b> (the one with the shortest path) and moves the extra copies into <b>Duplicate Sweep holding</b> inside the folder you checked. Keep the recovery record with the held copies.</p>
+        <p class="note">Back up important files before moving them. A holding folder is not a backup.</p>
         <div class="row">
           <button class="btn btn-primary" id="b-sweep">Move the extra copies</button>
           <button class="btn btn-ghost" id="b-back1">Back</button>
